@@ -10,6 +10,8 @@ const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
 const state = { ledger: null, page: "overview", editId: null, listPage: 1, request: 0, drill: null,
   receiptId: null, category: "", merchant: null, tradeId: null, tradeBasis: "net", fund: null };
 const pageSize = 40;
+// 同一笔支出可能同时出现在概览、明细和侧栏中。
+const savingDaily = new Map();
 
 function notice(message, error = false) {
   const output = document.querySelector("#trade-sheet[open] .sheet-notice") ||
@@ -216,26 +218,27 @@ function renderClusters() {
   const groups = state.ledger.clusters.map(ids => ids.map(id => byId.get(id)));
   const onlyPending = $("review-only").checked;
   state.clusters = groups.filter(rows => rows.length > 1)
-    .map(rows => onlyPending ? rows.filter(r => !r.daily_choice) : rows).filter(rows => rows.length);
+    .map(rows => ({key: String(rows[0].id), rows: onlyPending ? rows.filter(r => !r.daily_choice) : rows}))
+    .filter(group => group.rows.length);
   const singleRows = groups.filter(rows => rows.length === 1).flat().filter(r => !onlyPending || !r.daily_choice);
   const singles = singleRows.length;
   $("cluster-count").textContent = state.clusters.length + " 组相似支出 · " + singles + " 笔单列";
   const list = $("cluster-list");
-  const opened = new Set([...list.querySelectorAll("details.cluster[open]")].map(el => el.dataset.first));
-  const renderGroup = (rows, idx) => {
+  const opened = new Set([...list.querySelectorAll("details.cluster[open]")].map(el => el.dataset.cluster));
+  const renderGroup = ({key, rows}, idx) => {
     const names = [...new Set(rows.map(merchantLabel))];
     const pending = rows.filter(r => !r.daily_choice).length;
     const title = idx === -1 ? "未找到相似项" : names.slice(0, 2).join("、") + (names.length > 2 ? "等" : "");
     const total = rows.reduce((sum, r) => sum + r.cents, 0);
     const items = sortedRows(rows, "recent").map(r => tradeRow(r, {gross: true})).join("");
-    return `<details class="panel cluster" data-first="${rows[0].id}" ${opened.has(String(rows[0].id)) ? "open" : ""}>
+    return `<details class="panel cluster" data-cluster="${key}" ${opened.has(key) ? "open" : ""}>
       <summary><strong>${escapeHTML(title)}</strong><span>${rows.length} 笔 · 原付 ${money(total)} · ${pending} 笔待确认</span></summary>
       ${idx >= 0 && pending ? `<div class="cluster-actions"><button class="quiet" data-group="${idx}" data-choice="yes">将待确认的 ${pending} 笔计入日常</button>
       <button class="quiet" data-group="${idx}" data-choice="no">将这 ${pending} 笔标为非日常</button></div>` : ""}
       <div class="bill-list">${items}</div>
     </details>`;
   };
-  list.innerHTML = state.clusters.map(renderGroup).join("") + (singles ? renderGroup(singleRows, -1) : "");
+  list.innerHTML = state.clusters.map(renderGroup).join("") + (singles ? renderGroup({key: "singles", rows: singleRows}, -1) : "");
   if (groups.length && !state.clusters.length && !singles) list.innerHTML = '<p class="hint">这个范围的支出都已有日常归属。</p>';
   if (!groups.length) list.innerHTML = '<div class="panel empty-state"><svg class="icon" aria-hidden="true"><use href="#icon-clusters"/></svg><strong>当前范围没有支出流水</strong><p>选择其他时间范围，或先导入一份账单。</p></div>';
 }
@@ -537,6 +540,15 @@ function displayedAmount(row, basis) {
   return {net, incoming, text: amount === null ? "退款待核对" : sign + money(amount)};
 }
 
+function dailySelect(row) {
+  if (!row.outflow || row.daily_lock) return "";
+  const value = savingDaily.get(row.id) ?? row.daily_choice ?? "";
+  const choices = [["", "待确认"], ["yes", "计入日常"], ["no", "非日常"]];
+  return `<select class="daily-select" data-daily="${row.id}" aria-label="日常归属 · ${escapeHTML(merchantLabel(row))}"${savingDaily.has(row.id) ? " disabled" : ""}>${choices.map(
+    ([key, label]) => `<option value="${key}"${key === value ? " selected" : ""}>${label}</option>`
+  ).join("")}</select>`;
+}
+
 function renderTradeDetails() {
   const row = state.ledger.rows.find(item => item.id === state.tradeId);
   if (!row) { $("trade-sheet").close(); return; }
@@ -562,12 +574,7 @@ function renderTradeDetails() {
   } else if (row.group_receipt) {
     edit = `<button class="quiet" data-receipt="${row.id}">关联付款</button>`;
   }
-  if (row.outflow && !row.daily_lock) {
-    const choices = [["", "待确认"], ["yes", "计入日常"], ["no", "非日常"]];
-    edit += `<select class="daily-select" data-daily="${row.id}" aria-label="日常归属 · ${escapeHTML(row.merchant)}">${choices.map(
-      ([value, label]) => `<option value="${value}"${value === (row.daily_choice || "") ? " selected" : ""}>${label}</option>`
-    ).join("")}</select>`;
-  }
+  edit += dailySelect(row);
   const shown = displayedAmount(row, state.tradeBasis);
   const basisLabel = state.tradeBasis === "gross" ? "账单原额" : state.tradeBasis === "daily" ? "计入日常" :
     row.outflow ? "个人实付" : row.direction === "收入" ? (row.income_status === "waiting" ? "待到账金额" : "收入金额") : "流水金额";
@@ -594,12 +601,12 @@ function tradeRow(row, {gross = false, dailyView = false, columns = false} = {})
   const product = row.product && row.product !== "/" ? row.product : row.category;
   const platform = escapeHTML(row.platform);
   const time = escapeHTML(row.time.slice(5, 16));
-  return `<button type="button" class="bill" data-trade="${row.id}" data-basis="${basis}" aria-haspopup="dialog"><span class="bill-icon bill-${badge}" aria-hidden="true"><svg class="icon"><use href="#icon-${badge}"/></svg></span>
+  return `<div class="bill-row"><button type="button" class="bill" data-trade="${row.id}" data-basis="${basis}" aria-haspopup="dialog"><span class="bill-icon bill-${badge}" aria-hidden="true"><svg class="icon"><use href="#icon-${badge}"/></svg></span>
       <span class="bill-text"><strong>${escapeHTML(merchantLabel(row))}</strong><small>${waiting ? "待到账 · " : ""}<span class="inline-context">${platform} · </span>${escapeHTML(product)}<span class="inline-context"> · ${time}</span></small></span>
       ${columns ? `<span class="bill-platform">${platform}<small>${time}</small></span>` : ""}
       <span class="bill-amount${incoming ? " income" : ""}">${text}${net !== row.cents ?
         `<small>${gross ? (net === null ? "退款待核对" : "实付 " + money(net)) : "原付 " + money(row.cents)}</small>` : ""}</span>
-      <span class="arrow" aria-hidden="true">›</span></button>`;
+      <span class="arrow" aria-hidden="true">›</span></button>${dailySelect(row)}</div>`;
 }
 
 function merchantLabel(row) {
@@ -971,7 +978,7 @@ function bindLedger() {
   on("cluster-list", "click", async event => {
     const button = event.target.closest("[data-group]");
     if (!button) return;
-    const rows = state.clusters[Number(button.dataset.group)];
+    const {rows} = state.clusters[Number(button.dataset.group)];
     const ids = rows.filter(r => !r.daily_choice).map(r => r.id);
     const buttons = button.parentElement.querySelectorAll("button");
     buttons.forEach(b => b.disabled = true);
@@ -985,20 +992,33 @@ function bindLedger() {
     const select = event.target.closest("[data-daily]");
     if (!select) return;
     const id = Number(select.dataset.daily);
-    const previous = state.ledger.rows.find(row => row.id === id)?.daily_choice;
-    select.disabled = true;
-    try {
-      await post("/api/daily", {ids: [id], choice: select.value || null});
-    } catch (error) {
-      select.disabled = false;
-      select.value = previous || "";
-      notice(error.message, true);
-      return;
+    if (savingDaily.has(id)) return;
+    const selector = `[data-daily="${id}"]`;
+    const container = select.closest("[id]");
+    const hadFocus = document.activeElement === select;
+    let value = select.value;
+    savingDaily.set(id, value);
+    for (const control of document.querySelectorAll(selector)) {
+      control.value = value;
+      control.disabled = true;
     }
+    let saved = false;
     try {
+      await post("/api/daily", {ids: [id], choice: value || null});
+      saved = true;
       await refresh();
       notice("已保存这笔支出的日常归属。");
-    } catch (error) { notice(error.message, true); }
+    } catch (error) {
+      if (!saved) value = state.ledger.rows.find(row => row.id === id)?.daily_choice || "";
+      notice((saved ? "归属已保存，账本刷新失败。" : "") + error.message, true);
+    } finally {
+      savingDaily.delete(id);
+      for (const control of document.querySelectorAll(selector)) {
+        control.value = value;
+        control.disabled = false;
+      }
+      if (hadFocus && document.activeElement === document.body) container.querySelector(selector)?.focus({preventScroll: true});
+    }
   });
   on("aa-close", "click", () => $("aa-editor").close());
   on("aa-form", "submit", async () => {
