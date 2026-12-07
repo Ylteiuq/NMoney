@@ -1,7 +1,6 @@
 """借出与还款逐笔对应。回款按到账日恢复现金，结清差额归入原借出日的日常开支。"""
 
-from .budget import income_status
-from .rules import evaluate
+from .rules import evaluate, income_status
 
 
 def loan_accounts(repo, cap, aa_receipts):

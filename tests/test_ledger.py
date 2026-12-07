@@ -499,3 +499,61 @@ class LedgerTest(unittest.TestCase):
         choice("c",None)
         choice("d","yes")
         self.assertIsNone(rows()["c"]["daily_choice"])
+
+    def test_transfer_and_red_packet_offset_personal_payment_once(self):
+        def tx(order, amount, kind, direction, status, date="2026-12-01"):
+            return Transaction("微信", order, date + " 12:00:00", "测试商户", "火锅", kind, direction, amount, status)
+        ids = self.add_trades(tx("meal", 8900, "商户消费", "支出", "已退款(¥50.00)", "2026-11-30"),
+                              tx("tea", 1800, "商户消费", "支出", "支付成功"),
+                              tx("share", 2600, "转账", "收入", "已存入零钱"),
+                              tx("packet", 900, "微信红包", "收入", "已存入零钱"),
+                              tx("waiting", 900, "转账", "收入", "等待收款"),
+                              tx("refund", 5000, "退款", "收入", "退款成功"))
+        def link(receipt, expense, status="200 OK"):
+            self.fetch("/api/aa", {"receipt_id":ids[receipt], "expense_id":ids[expense] if expense else None}, status=status)
+        def income(order, kind):
+            self.fetch("/api/budget/income", {"id":ids[order], "kind":kind})
+        def budget(month="2026-12"):
+            return self.fetch("/api/ledger", query={"budget_month":month})["budget"]
+        income("packet", "extra")
+        self.assertEqual(budget()["extra"], 900)
+        for _ in range(2):
+            link("share", "meal")
+            link("packet", "tea")
+        self.assertEqual((budget()["extra"], budget()["spent"], budget()["remaining"]), (0, 900, 199100))
+        # 原支出和回款即使分属两个月，状态反转也必须恢复原单实付。
+        cancelled = tx("share", 2600, "转账", "收入", "已撤销")
+        with database(self.path) as conn:
+            import_statement(conn, Statement("微信", "2026-12-04 00:00:00", [cancelled]))
+        self.assertEqual(budget("2026-11")["spent"], 3900)
+        with database(self.path) as conn:
+            import_statement(conn, Statement("微信", "2026-12-05 00:00:00",
+                                             [tx("share", 2600, "转账", "收入", "已存入零钱")]))
+        self.assertEqual(budget("2026-11")["spent"], 1300)
+        self.assertIn(ids["meal"], [r["id"] for r in self.fetch("/api/aa-options", query={"receipt_id":ids["share"]})])
+        for invalid in ("waiting", "refund"):
+            link(invalid, "meal", "400 Bad Request")
+        link("share", "tea", "400 Bad Request")
+        self.assertEqual(budget("2026-11")["spent"], 1300)
+        income("share", "extra")
+        self.assertEqual((budget("2026-11")["spent"], budget()["extra"]), (3900, 2600))
+        income("share", "ignore")
+        link("packet", None)
+        self.assertEqual((budget()["extra"], budget()["spent"]), (0, 1800))
+        self.assertEqual(next(r["kind"] for r in budget()["incomes"] if r["id"] == ids["packet"]), "split")
+
+    def test_daily_model_learns_across_prices_and_months_from_manual_feedback(self):
+        def buy(key, cents, day):
+            return Transaction("微信", key, day + " 10:00:00", "测试团购平台", "团购-订单" + key,
+                               "商户消费", "支出", cents, "支付成功")
+        ids = self.add_trades(buy("100001", 495, "2026-11-01"), buy("100002", 565, "2026-11-02"))
+        for trade_id in ids.values():
+            self.fetch("/api/daily", {"ids":[trade_id], "choice":"yes"})
+        ids = self.add_trades(buy("100003", 612, "2026-12-01"), buy("100004", 2000, "2026-12-01"))
+        def row(key):
+            return next(r for r in self.fetch("/api/ledger")["rows"] if r["order_id"] == key)
+        self.assertEqual((row("100003")["daily_choice"],row("100003")["daily_source"]), ("yes","peers"))
+        self.assertIsNone(row("100004")["daily_choice"])
+        self.fetch("/api/daily", {"ids":[ids["100002"]], "choice":"no"})
+        self.assertEqual((row("100003")["daily_choice"],row("100003")["daily_source"]), (None,"conflict"))
+        self.assertEqual(row("100002")["daily_choice"], "no")

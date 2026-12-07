@@ -84,7 +84,7 @@
         <section class="panel"><div class="panel-heading"><h2>最近交易</h2><a id="recent-all" href="#details">全部明细 ›</a></div><div id="recent-list"></div></section>
         <section class="panel month-panel"><div class="panel-heading"><h2>按月统计</h2></div><div id="months"></div></section>
         <section class="panel"><div class="panel-heading"><h2>理财买入</h2><strong class="money" id="invested"></strong></div><div id="funds"></div></section>
-        <section class="panel aa-panel"><div class="panel-heading"><h2>群收款分摊</h2><span class="hint" id="aa-count"></span></div><div id="aa-list"></div></section>
+        <section class="panel aa-panel"><div class="panel-heading"><h2>AA 分摊</h2><span class="hint" id="aa-count"></span></div><div id="aa-list"></div></section>
       </div>
     </section>
 
@@ -92,11 +92,11 @@
       <div class="panel details-panel">
         <div class="detail-filters">
           <label class="search"><span>关键词搜索</span><span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="search" type="search" placeholder="搜索商户、商品、金额或备注"></span></label>
-          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><optgroup label="支出与日常"><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option><option>已确认日常</option><option>已确认非日常</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>医疗单列</option><option>非消费</option></optgroup></select></label>
+          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><option>账单转入</option><optgroup label="支出与日常"><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option><option>已确认日常</option><option>已确认非日常</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>医疗单列</option><option>非消费</option></optgroup></select></label>
           <label>排序<select id="detail-sort"><option value="recent">时间从新到旧</option><option value="oldest">时间从旧到新</option><option value="highest">金额从高到低</option><option value="lowest">金额从低到高</option></select></label>
         </div>
         <p id="row-count" class="table-meta" aria-live="polite"></p>
-        <div class="ledger-columns" aria-hidden="true"><span class="ledger-fields"><span>交易对方 / 商品</span><span>支付平台 / 时间</span><span>金额</span></span><span>日常归属</span></div>
+        <div class="ledger-columns" aria-hidden="true"><span class="ledger-fields"><span>交易对方 / 商品</span><span>支付平台 / 时间</span><span>金额</span></span><span>收支归属</span></div>
         <div id="trades" class="bill-list"></div>
         <div id="pager" class="pager" hidden><button id="previous" class="quiet">上一页</button><span id="page-number"></span><button id="next" class="quiet">下一页</button></div>
       </div>
@@ -198,9 +198,9 @@
     <small id="rule-info"></small><p id="edit-error" class="error" role="alert"></p>
     <div class="actions"><button type="button" id="close" class="quiet">取消</button><button class="action">保存修改</button></div>
   </form></dialog>
-  <dialog id="aa-editor"><form id="aa-form"><div class="dialog-heading"><div><h2>关联群收款</h2></div><button type="button" id="aa-dialog-close" class="icon-button" aria-label="关闭关联窗口"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div><p id="aa-label"></p>
+  <dialog id="aa-editor"><form id="aa-form"><div class="dialog-heading"><div><h2>关联 AA 回款</h2></div><button type="button" id="aa-dialog-close" class="icon-button" aria-label="关闭关联窗口"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div><p id="aa-label"></p>
     <label>对应的原付款<select id="aa-target"></select></label>
-    <small>可关联其他日期或平台的付款。解除关联后会恢复原金额。</small>
+    <small>关联后从原付款中抵扣，可跨月、跨平台。暂不关联的分摊回款不计入收入。</small>
     <p id="aa-error" class="error" role="alert"></p>
     <div class="actions"><button id="aa-close" class="quiet" type="button">取消</button><button class="action">保存关联</button></div>
   </form></dialog>

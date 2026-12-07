@@ -2,8 +2,6 @@
 
 from datetime import date
 
-from .rules import payment_state
-
 
 def validate_month(month):
     try:
@@ -12,20 +10,6 @@ def validate_month(month):
         raise ValueError("请选择有效月份。") from None
     if first.isoformat()[:7] != month:
         raise ValueError("请选择有效月份。")
-
-
-def income_status(row):
-    """退款、群收款、提现和理财已有各自口径。未完成的交易只供查看。"""
-    if payment_state(row) != "收入" or row["source_category"] == "群收款":
-        return None
-    status = row["status"]
-    if any(word in status for word in ("关闭", "撤销", "失败", "退还", "退回", "退款")):
-        return None
-    if "等待" in status or status.startswith("待"):
-        return "waiting"
-    if any(word in status for word in ("已存入", "已到账", "收款成功", "交易成功", "已收钱", "已收款", "交易完成")):
-        return "settled"
-    return "waiting"
 
 
 def default_income_kind(row, supplements):
@@ -60,13 +44,13 @@ def budget_report(repo, month, month_data, loans):
         status = row["income_status"]
         if not status:
             continue
-        kind = row["income_choice"] or default_income_kind(row, supplements)
+        kind = row["income_kind"]
         if status == "settled" and kind == "extra":
             extra += row["cents"]
         if status == "settled" and kind == "repayment":
             # 旧账本可能只有“还款”标记，没有本金关联，继续沿用其原到账金额。
             returned += row["repayment_cents"] if row["repayment_loan"] else row["cents"]
-        incomes.append({k: row[k] for k in ("id", "time", "platform", "merchant", "product", "order_id", "cents", "supplement_id", "repayment_loan", "repayment_cents")} |
+        incomes.append({k: row[k] for k in ("id", "time", "platform", "merchant", "product", "order_id", "cents", "supplement_id", "repayment_loan", "repayment_cents", "linked_expense_id", "linked_merchant")} |
                        {"kind": kind, "choice": row["income_choice"] or "auto", "status": status})
     total = base + manual + extra
     lending = repo.budget_lending()

@@ -82,16 +82,35 @@ def guess_category(tx):
     return PLATFORM_CATEGORIES.get(tx["source_category"], "美团" if tx["merchant"] == "美团" else "未知")
 
 
+def income_status(row):
+    """退款、群收款、提现和理财已有各自口径。未完成的交易只供查看。"""
+    if payment_state(row) != "收入" or row["source_category"] == "群收款":
+        return None
+    status = row["status"]
+    if any(word in status for word in ("关闭", "撤销", "失败", "退还", "退回", "退款")):
+        return None
+    if "等待" in status or status.startswith("待"):
+        return "waiting"
+    if any(word in status for word in ("已存入", "已到账", "收款成功", "交易成功", "已收钱", "已收款", "交易完成")):
+        return "settled"
+    return "waiting"
+
+
 def is_group_receipt(tx):
     return (tx["source_category"] == "群收款" and payment_state(tx) == "收入"
-            and not any(word in tx["status"] for word in ("待收", "失败", "退还", "关闭")))
+            and not any(word in tx["status"] for word in ("待收", "等待", "失败", "退还", "退回", "撤销", "关闭")))
+
+
+def can_split_receipt(row):
+    """普通转入和红包只有明确关联原付款后才抵扣。"""
+    return is_group_receipt(row) or income_status(row) == "settled"
 
 
 def receipts_by_expense(links):
     """AA 分摊以有效到账为准，月份和平台不限制被抵扣的原单。"""
     by_expense = defaultdict(list)
     for row in links:
-        if is_group_receipt(row):
+        if can_split_receipt(row):
             by_expense[row["expense_id"]].append(dict(row))
     return by_expense
 

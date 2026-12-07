@@ -62,7 +62,7 @@
 
 | 字段 | SQLite 类型 | 含义 |
 | --- | --- | --- |
-| `receipt_id` | INTEGER PRIMARY KEY，外键 | 已到账群收款的 `trades.id`。每笔回款只能关联一笔付款，改关联时更新已有行。 |
+| `receipt_id` | INTEGER PRIMARY KEY，外键 | 用于 AA 的已到账转账、红包或原生群收款的 `trades.id`。每笔回款只能关联一笔付款，改关联时更新已有行。 |
 | `expense_id` | INTEGER NOT NULL，外键 | 被抵扣原付款的 `trades.id`。多笔回款可以指向同一付款，`aa_expense` 索引便于按原付款找回款。 |
 
 例如，自己付 120 元，两位朋友各还 40 元。库中保留一笔 `cents=12000` 的付款和两笔 `cents=4000` 的回款。`aa_links` 有两行，两行的 `expense_id` 相同。若无退款，查询时算出个人实付 40 元，原付款仍保留 120 元。
@@ -82,7 +82,7 @@
 | --- | --- | --- |
 | monthly_allowances | month, cents | 自然月和当月基础生活费（分）。没有设置的月份使用 2,000 元。 |
 | income_supplements | id, month, label, cents | 补记编号、到账月份、来源说明和到账金额（分）。相同编号可安全重试。 |
-| income_choices | trade_id, kind, supplement_id | 平台流水号、人工指定的额度归属和对应补记编号。每条补记最多关联一条转入。删除补记时对应的匹配会一并解除。 |
+| income_choices | trade_id, kind, supplement_id | 平台流水号、人工指定的额度归属和对应补记编号。归属为 split 表示 AA 回款，具体原付款另存于 aa_links。每条补记最多关联一条转入。删除补记时对应的匹配会一并解除。 |
 | settings | budget_lending 对应的 value | 对账选 1 时扣借出、加归还，默认 0 将本金单列。日常预算只扣已计入的日常开支。 |
 
 

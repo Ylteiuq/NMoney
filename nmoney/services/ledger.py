@@ -4,13 +4,13 @@ from calendar import monthrange
 from dataclasses import asdict
 from datetime import datetime
 
-from .budget import budget_report, income_status, validate_month
+from .budget import budget_report, default_income_kind, validate_month
 from .classification import classify
 from .clustering import clustered_rows
 from .loans import loan_accounts
 
 from .rules import (
-    CHOICES, LEGACY_CATEGORIES, OVER_CAP_CATEGORIES, after_refund, evaluate, is_group_receipt,
+    CHOICES, LEGACY_CATEGORIES, OVER_CAP_CATEGORIES, after_refund, can_split_receipt, evaluate, income_status,
     payment_state, receipts_by_expense, summarize,
 )
 
@@ -27,8 +27,15 @@ def build_dashboard(repo, start="", end="", platform="", loans=None):
         loans = loan_accounts(repo, cap, receipts)
     repayments = {r["id"]: (loan["id"], r["credited"]) for loan in loans.values() for r in loan["repayments"]}
     rows = [evaluate(row, cap, receipts.get(row["id"], [])) for row in repo.trades(start, end, platform)]
+    supplements = {}
     for row in rows:
         row["income_status"] = income_status(row)
+        if row["income_status"]:
+            month = row["time"][:7]
+            if month not in supplements:
+                supplements[month] = repo.supplements(month)
+            row["income_kind"] = ("split" if row["linked_expense_id"] else
+                                  row["income_choice"] or default_income_kind(row, supplements[month]))
         row["repayment_loan"], row["repayment_cents"] = repayments.get(row["id"], (row["linked_loan_id"], 0))
         loan = loans.get(row["id"])
         if loan:
@@ -59,6 +66,7 @@ class LedgerService:
                 first, last = budget_month + "-01", f"{budget_month}-{monthrange(year, month)[1]}"
                 month_data = data if (start, end, platform) == (first, last, "") else build_dashboard(repo, first, last, loans=loans)
                 data["budget"] = budget_report(repo, budget_month, month_data, loans)
+            data["supports_transfer_splits"] = True
             data["clusters"] = [[r["id"] for r in group] for group in clustered_rows(data["rows"])]
             return data
 
@@ -90,8 +98,10 @@ class LedgerService:
     def classify_income(self, trade_id, kind, supplement_id=None, loan_id=None):
         with self.session(immediate=True) as repo:
             row = repo.trade(trade_id)
-            if row is None or not income_status(row) or kind not in ("auto", "base", "extra", "ignore", "matched", "repayment"):
+            if row is None or not income_status(row) or kind not in ("auto", "base", "extra", "ignore", "matched", "repayment", "split"):
                 raise ValueError("请选择有效的收入流水和归属。")
+            if kind == "split" and income_status(row) != "settled":
+                raise ValueError("只有已到账的收入可以用于 AA 分摊。")
             accounts = loan_accounts(repo, repo.cap(), linked_receipts(repo))
             previous = next((loan for loan in accounts.values()
                              if any(r["id"] == trade_id for r in loan["repayments"])), None)
@@ -116,6 +126,8 @@ class LedgerService:
                 if not any(s["id"] == supplement_id and s["cents"] == row["cents"]
                            and s["trade_id"] in (None, trade_id) for s in entries):
                     raise ValueError("请选择本月尚未匹配的同金额补记。")
+            if kind != "split" and repo.unlink_receipt(trade_id):
+                classify(repo, "", "", apply=True)
             repo.set_income_choice(trade_id, kind, supplement_id if kind == "matched" else None)
 
     def settle_loan(self, loan_id, closed):
@@ -224,8 +236,12 @@ class LedgerService:
     def link_receipt(self, receipt_id, expense_id):
         with self.session(immediate=True) as repo:
             receipt = repo.trade(receipt_id)
-            if not receipt or not is_group_receipt(receipt):
-                raise ValueError("请选择已到账的群收款。")
+            if not receipt or not can_split_receipt(receipt):
+                raise ValueError("请选择已到账的分摊回款。")
+            if income_status(receipt):
+                if repo.has_loan_repayment(receipt_id):
+                    raise ValueError("这笔转入已关联借款，请先解除还款关联。")
+                repo.set_income_choice(receipt_id, "split", None)
             if expense_id is None:
                 repo.unlink_receipt(receipt_id)
                 classify(repo, "", "", apply=True)
@@ -243,9 +259,9 @@ class LedgerService:
 
     def receipt_options(self, receipt_id):
         rows = self.dashboard()["rows"]
-        target = next((r for r in rows if r["id"] == receipt_id and r["group_receipt"]), None)
+        target = next((r for r in rows if r["id"] == receipt_id and can_split_receipt(r)), None)
         if not target:
-            raise ValueError("找不到这笔群收款。")
+            raise ValueError("找不到可用于分摊的已到账回款。")
         candidates = [r for r in rows if r["editable"]]
         when = datetime.fromisoformat(target["time"])
         candidates.sort(key=lambda r: abs((datetime.fromisoformat(r["time"]) - when).total_seconds()))

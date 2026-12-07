@@ -140,8 +140,8 @@ dd, .money, .metrics strong, .bill-amount, .category-row strong { font-variant-n
 .bill-date::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .bill-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .bill-row:last-child { border-bottom: 0; }
-.bill-row .daily-select { flex: none; width: 84px; min-height: 32px; padding: 4px 21px 4px 8px; font-size: 13px; }
-.daily-select:disabled { cursor: progress; opacity: .65; }
+.bill-row .daily-select, .bill-row .income-select { flex: none; width: 84px; min-height: 32px; padding: 4px 21px 4px 8px; font-size: 13px; }
+.daily-select:disabled, .income-select:disabled { cursor: progress; opacity: .65; }
 .ledger-columns, .bill-platform { display: none; }
 @media (min-width: 840px) {
   .details-panel { --ledger-grid: 37px minmax(0, 1fr) minmax(112px, .32fr) minmax(90px, .2fr) 9px; }

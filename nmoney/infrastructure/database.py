@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS trades (
     note TEXT NOT NULL DEFAULT '',       -- 用户填写的单笔备注，默认空串，重导账单时保留。
     -- 初分的 yes/no 表示日常/非日常。手动退回待确认记 pending，NULL 表示没有初分值。
     initial_daily TEXT CHECK(initial_daily IN ('yes','no','pending')),
-    daily_source TEXT,                   -- peers 表示采纳人工同类样本，conflict 表示人工意见分歧，NULL 表示通用规则。
+    daily_source TEXT,                   -- peers 表示采纳人工近邻样本，conflict 表示人工意见分歧，NULL 表示通用规则。
     initial_category TEXT,               -- 相似支出模型推断的用途。NULL 表示未推断，用于补充原本未知的用途。
     UNIQUE(platform, order_id)
 );
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS daily_choices (
     choice TEXT NOT NULL CHECK(choice IN ('yes','no'))  -- yes 计入日常，no 归为非日常，优先于初分结果。
 );
 
--- 多笔群收款可以抵扣同一笔原付款，每笔回款只能使用一次。
+-- 多笔群收款、转账或红包回款可以抵扣同一笔原付款，每笔回款只能使用一次。
 CREATE TABLE IF NOT EXISTS aa_links (
     receipt_id INTEGER PRIMARY KEY REFERENCES trades(id), -- 回款流水的本地 ID。主键约束防止同笔回款重复关联。
     expense_id INTEGER NOT NULL REFERENCES trades(id)     -- 被抵扣的原付款流水 ID，可跨月、跨平台。
@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS income_supplements (
 );
 CREATE TABLE IF NOT EXISTS income_choices (
     trade_id INTEGER PRIMARY KEY REFERENCES trades(id), -- 对应的一条平台收入流水，重导沿用同一个 ID。
-    kind TEXT NOT NULL,                   -- extra 增加额度，base 已含在生活费，ignore 忽略，repayment 归还借款，matched 对应手工补记。
+    kind TEXT NOT NULL,                   -- extra 增加额度，base 已含在生活费，ignore 忽略，split 分摊，repayment 归还借款，matched 对应手工补记。
     supplement_id TEXT UNIQUE REFERENCES income_supplements(id) ON DELETE CASCADE -- matched 对应的补记，每笔最多认领一次。
 );
 

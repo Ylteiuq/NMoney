@@ -126,6 +126,9 @@ class LedgerRepository:
         self.conn.execute("""INSERT INTO loan_repayments VALUES (?,?,?) ON CONFLICT(receipt_id)
             DO UPDATE SET loan_id=excluded.loan_id, cents=excluded.cents""", (receipt_id, loan_id, cents))
 
+    def has_loan_repayment(self, receipt_id):
+        return self.conn.execute("SELECT 1 FROM loan_repayments WHERE receipt_id=?", (receipt_id,)).fetchone() is not None
+
     def unlink_loan(self, receipt_id):
         self.conn.execute("DELETE FROM loan_repayments WHERE receipt_id=?", (receipt_id,))
 
@@ -146,7 +149,7 @@ class LedgerRepository:
             ON CONFLICT(receipt_id) DO UPDATE SET expense_id=excluded.expense_id""", (receipt_id, expense_id))
 
     def unlink_receipt(self, receipt_id):
-        self.conn.execute("DELETE FROM aa_links WHERE receipt_id=?", (receipt_id,))
+        return self.conn.execute("DELETE FROM aa_links WHERE receipt_id=?", (receipt_id,)).rowcount
 
     def available_months(self):
         return [r[0] for r in self.conn.execute(
