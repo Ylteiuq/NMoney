@@ -46,7 +46,7 @@
         <label><span class="sr-only">时间范围</span><select id="period"><option value="current" selected>本月</option><option value="">全部日期</option><option value="custom">自选日期</option></select></label>
         <div id="custom-dates" class="dates" hidden><label>从<input type="date" id="start"></label><label>至<input type="date" id="end"></label></div>
         <label><span class="sr-only">支付平台</span><select id="platform"><option value="">全部平台</option><option>微信</option><option>支付宝</option></select></label>
-        <details id="cap-control"><summary>单笔上限</summary><form id="cap-form"><label>单笔计入上限（元）<input id="cap" type="number" min="0" step="0.01" required></label><button class="action">应用</button></form></details>
+        <details id="cap-control"><summary>单笔上限</summary><form id="cap-form"><label>日常开支单笔上限（元）<input id="cap" type="number" min="0" step="0.01" required></label><button class="action">应用</button></form></details>
       </section>
     </div>
     <p id="notice" role="status" hidden></p>
@@ -92,7 +92,7 @@
       <div class="panel details-panel">
         <div class="detail-filters">
           <label class="search"><span>关键词搜索</span><span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="search" type="search" placeholder="搜索商户、商品、金额或备注"></span></label>
-          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><option>账单转入</option><optgroup label="支出与日常"><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option><option>已确认日常</option><option>已确认非日常</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>医疗单列</option><option>非消费</option></optgroup></select></label>
+          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><option>账单转入</option><optgroup label="支出与日常"><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option><option value="已确认日常">日常开支</option><option value="已确认非日常">非日常开支</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>非消费</option></optgroup></select></label>
           <label>排序<select id="detail-sort"><option value="recent">时间从新到旧</option><option value="oldest">时间从旧到新</option><option value="highest">金额从高到低</option><option value="lowest">金额从低到高</option></select></label>
         </div>
         <p id="row-count" class="table-meta" aria-live="polite"></p>
@@ -149,9 +149,9 @@
         </section>
         <section id="pane-loans" role="tabpanel" aria-labelledby="tab-loans" hidden>
           <section class="sheet-section"><h3>借出与还款</h3><div id="budget-loans"></div></section>
-          <section class="sheet-section"><h3>其他付款对账</h3><a id="budget-medical" hidden></a>
+          <section class="sheet-section"><h3>其他付款对账</h3>
             <label class="loan-control">借款本金处理<select id="budget-lending"><option value="1">借出占用，还款补回</option><option value="0">借出和收回均不影响</option></select></label>
-            <dl class="sheet-facts"><div><dt>扣除医疗以外付款后的余额</dt><dd id="reconciliation-left"></dd></div></dl>
+            <dl class="sheet-facts"><div><dt>按所选借款口径对账后的余额</dt><dd id="reconciliation-left"></dd></div></dl>
           </section>
         </section>
       </section>
@@ -192,7 +192,6 @@
   <dialog id="editor"><form id="edit-form">
     <div class="dialog-heading"><div><h2>编辑交易用途</h2></div><button type="button" id="dialog-close" class="icon-button" aria-label="关闭编辑窗口"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div><p id="trade-label"></p>
     <label>用途<select id="category"></select></label>
-    <label id="exception-field" class="check" hidden><input id="exception" type="checkbox">这笔超限消费计入日常开支</label>
     <label>我的备注<textarea id="note" rows="3" placeholder="例如：朋友借款，尚未归还"></textarea></label>
     <label>同名商户<select id="rule"><option value="keep">仅修改这一笔</option><option value="set">同平台同名商户使用这个分类</option><option value="remove">移除这个商户的分类规则</option></select></label>
     <small id="rule-info"></small><p id="edit-error" class="error" role="alert"></p>

@@ -118,6 +118,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.fetch("/api/ledger"), before)
 
     def test_cap_manual_and_merchant_rule(self):
+        self.fetch("/api/cap", {"cents": 10000})
         self.upload("支付宝.csv", alipay([("a", "其他", "100.00", "交易成功"), ("b", "其他", "100.01", "交易成功"),
                                          ("c", "其他", "7.00", "交易成功")]))
         initial = self.fetch("/api/ledger")
@@ -155,6 +156,7 @@ class LedgerTest(unittest.TestCase):
             return {r["order_id"]: r["id"] for r in conn.execute("SELECT id, order_id FROM trades")}
 
     def test_cross_month_aa_and_over_cap_exception(self):
+        self.fetch("/api/cap", {"cents": 10000})
         payment = Transaction("支付宝", "meal", "2026-11-30 18:00:00", "小厨", "聚餐", "餐饮美食", "支出", 11200, "交易成功")
         other = Transaction("微信", "other", "2026-11-29 12:00:00", "小厨", "聚餐", "商户消费", "支出", 22000, "支付成功")
         receipts = [Transaction("微信", order, "2026-12-01 08:00:00", order, "/", "群收款", "收入", 3734, "已存入零钱")
@@ -226,7 +228,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(data["funds"], [["甲基金", {"count":2, "cents":20000}]])
         self.assertEqual(data["months"][0][1]["invested"],data["invested"])
         self.assertEqual(dict(data["categories"]), {"美团":485,"餐饮":922})
-        self.assertEqual(data["groups"]["日常生活"]["cents"],922)
+        self.assertEqual(data["groups"]["日常生活"]["cents"],1407)
         self.assertEqual(data["outflow"]["cents"],21407)
         self.assertEqual(data["payments"]["cents"], 1407)
         self.assertEqual([r["payment"] for r in data["rows"] if r["fund"]], [False, False])
@@ -250,7 +252,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(dict(state["categories"]), {"餐饮": 1000, "日用": 2000, "休闲": 1000})
         self.fetch("/api/daily", {"ids": [ids["a"]], "choice": "yes"})
         self.mark(rows["a"], "数码")
-        self.assertEqual(self.fetch("/api/ledger")["groups"]["日常生活"]["cents"], 3000)
+        self.assertEqual(self.fetch("/api/ledger")["groups"]["日常生活"]["cents"], 4000)
 
     def test_all_outflows_and_independent_daily_choices(self):
         self.upload("支付宝.csv", alipay([("advance", "其他", "630.00", "交易成功"),
@@ -298,21 +300,22 @@ class LedgerTest(unittest.TestCase):
         def trial(apply):
             with database(self.path) as conn:
                 return first_pass(conn, "2026-11-01", "2026-11-30", apply)
-        self.assertEqual(trial(False)["yes"], 3)
-        self.assertEqual(self.fetch("/api/ledger")["outflow"]["pending"], 2)
+        self.assertEqual(trial(False)["yes"], 5)
+        self.assertEqual(self.fetch("/api/ledger")["outflow"]["pending"], 0)
         trial(True)
         current = self.fetch("/api/ledger")
         c = next(r for r in current["rows"] if r["order_id"] == "c")
         self.assertEqual((c["category"], c["daily_choice"], c["manual_category"]), ("餐饮", "yes", None))
-        self.assertEqual(current["outflow"]["pending"], 2)
+        self.assertEqual(current["outflow"]["pending"], 0)
         self.fetch("/api/daily", {"ids": [c["id"]], "choice": None})
         self.fetch("/api/daily", {"ids": [rows["a"]["id"]], "choice": "no"})
         trial(True)
         current = self.fetch("/api/ledger")
-        self.assertEqual(current["groups"]["日常生活"], {"count": 1, "cents": 1200})
-        self.assertEqual(current["outflow"]["pending"], 3)
+        self.assertEqual(current["groups"]["日常生活"], {"count": 3, "cents": 3600})
+        self.assertEqual(current["outflow"]["pending"], 1)
 
     def test_known_spending_excludes_unknown_over_cap_and_loans(self):
+        self.fetch("/api/cap", {"cents": 10000})
         self.upload("支付宝.csv", alipay([("meal", "餐饮美食", "135.00", "交易成功"),
                                          ("unknown", "其他", "200.00", "交易成功"),
                                          ("loan", "其他", "500.00", "交易成功")]))
@@ -394,20 +397,20 @@ class LedgerTest(unittest.TestCase):
                     details[name] = details.get(name, 0) + row["daily_cents"]
             self.assertEqual(dict(data["daily_categories"]), details)
             self.assertEqual(sum(details.values()), cents)
-        assert_totals(47150, 3)
+        assert_totals(50850, 4)
         self.fetch("/api/daily", {"ids": [ids[k] for k in ("gift", "pen", "member")], "choice": "yes"})
         self.add_trades(*trades)
         self.app = application(self.path)
-        assert_totals(110150, 4)
+        assert_totals(113850, 5)
         wechat = report(platform="微信")
         self.assertEqual(wechat["daily_categories"], [["会员订阅", 63000]])
-        self.assertEqual(wechat["budget"]["spent"], 110150)
+        self.assertEqual(wechat["budget"]["spent"], 113850)
         self.fetch("/api/daily", {"ids": [ids["gift"]], "choice": None})
-        assert_totals(90150, 3)
+        assert_totals(93850, 4)
         gift = next(r for r in report()["rows"] if r["id"] == ids["gift"])
         self.assertIsNone(gift["daily_choice"])
         self.fetch("/api/daily", {"ids": [ids["pen"]], "choice": "no"})
-        assert_totals(64250, 2)
+        assert_totals(67950, 3)
 
     def test_import_defaults_and_manual_review(self):
         ids = self.add_trades(
@@ -415,7 +418,7 @@ class LedgerTest(unittest.TestCase):
             Transaction("支付宝","fund","2026-11-10 18:00:00","蚂蚁财富","某基金-定投","投资理财","不计收支",500,"交易成功"),
             Transaction("微信","transfer","2026-11-10 18:00:00","同学","/","转账","支出",500,"对方已收钱"))
         rows = {r["order_id"]:r for r in self.fetch("/api/ledger")["rows"]}
-        self.assertEqual([rows[k]["daily_choice"] for k in ("meal","fund","transfer")], ["yes","no",None])
+        self.assertEqual([rows[k]["daily_choice"] for k in ("meal","fund","transfer")], ["yes","no","yes"])
         self.assertEqual(rows["meal"]["initial_daily"],"yes")
         self.fetch("/api/daily", {"ids":[ids["meal"]],"choice":None})
         self.upload("新增.csv", alipay([("next","其他","1.00","交易成功")]))
@@ -465,40 +468,47 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(month("2026-11")["budget"]["loans"][0]["daily_loss"],0)
 
     def test_medical_and_cap_use_payment_after_refund(self):
-        def pay(order, amount, kind):
-            return Transaction("支付宝",order,"2026-11-10 11:00:00","商家",kind,kind,"支出",amount,"交易成功")
-        ids = self.add_trades(pay("doctor",132051,"医疗健康"),pay("low",10000,"餐饮美食"),pay("high",10100,"餐饮美食"),
-                              Transaction("微信","aa","2026-11-11 11:00:00","朋友","/","群收款","收入",200,"已存入零钱"))
-        def report():
-            return self.fetch("/api/ledger",query={"budget_month":"2026-11"})
-        d = report()
-        self.assertEqual((d["budget"]["medical"],d["budget"]["spent"],d["payments"]["cents"]), (132051,10000,152151))
-        self.assertEqual(d["groups"]["日常生活"]["cents"],10000)
-        self.fetch("/api/annotate",{"id":ids["high"],"category":"餐饮","note":"","rule":"keep","include_over_cap":True})
-        self.assertEqual(report()["groups"]["日常生活"], {"count": 2, "cents": 20100})
-        self.fetch("/api/daily",{"ids":[ids["doctor"]],"choice":"yes"},status="400 Bad Request")
-        self.fetch("/api/aa",{"receipt_id":ids["aa"],"expense_id":ids["high"]})
-        self.assertEqual(report()["groups"]["日常生活"]["cents"],20100)
+        def pay(order, amount, status="交易成功"):
+            return Transaction("支付宝", order, "2026-11-10 11:00:00", "药房", "购药",
+                               "医疗健康", "支出", amount, status)
+        ids = self.add_trades(pay("at", 20000), pay("over", 20001), pay("partial", 26000),
+                              pay("full", 24000, "已全额退款"), pay("full_amount", 26000, "已退款(￥260.00)"))
 
-    def test_two_consistent_manual_preferences_and_conflict(self):
-        def item(order, product="团购-美团-套餐", merchant="美团"):
-            return Transaction("微信",order,"2026-11-10 11:00:00",merchant,product,"商户消费","支出",1200,"支付成功")
-        ids = self.add_trades(*(item(k) for k in ("a","b","c","d")),item("other","团购-美团-门票"))
-        def choice(k,v):
-            self.fetch("/api/daily",{"ids":[ids[k]],"choice":v})
-        def rows():
-            return {r["order_id"]:r for r in self.fetch("/api/ledger")["rows"]}
-        choice("a","yes")
-        self.assertIsNone(rows()["c"]["daily_choice"])
-        choice("b","yes")
-        self.assertEqual((rows()["c"]["daily_choice"],rows()["c"]["daily_source"]), ("yes","peers"))
-        self.assertIsNone(rows()["other"]["daily_choice"])
-        choice("d","no")
-        self.assertEqual((rows()["c"]["daily_choice"],rows()["c"]["daily_source"]), (None,"conflict"))
-        self.assertEqual(rows()["a"]["daily_choice"],"yes")
-        choice("c",None)
-        choice("d","yes")
-        self.assertIsNone(rows()["c"]["daily_choice"])
+        def report():
+            return self.fetch("/api/ledger", query={"budget_month": "2026-11"})
+
+        self.assertEqual(report()["cap"], 20000)
+        self.assertEqual(report()["budget"]["spent"], 20000)
+        # 较新快照把 260 元的订单退至刚好 200 元。无需重新标注。
+        with database(self.path) as conn:
+            import_statement(conn, Statement("支付宝", "2026-12-04", [pay("partial", 26000, "已退款(￥60.00)")]))
+        data = report()
+        self.assertEqual(data["daily_categories"], [["医疗", 40000]])
+        self.assertEqual(data["groups"]["日常生活"]["count"], 2)
+        self.assertEqual(data["budget"]["reconciliation_remaining"], 200000 - 60001)
+        self.assertEqual(data["budget"]["medical"], 60001)
+        self.fetch("/api/daily", {"ids": [ids["over"]], "choice": "yes"})
+        self.fetch("/api/daily", {"ids": [ids["at"]], "choice": "no"})
+        self.assertEqual(report()["budget"]["spent"], 40001)
+        self.fetch("/api/cap", {"cents": 15000})
+        initialize(self.path)
+        self.assertEqual(report()["cap"], 15000)
+        self.assertEqual(report()["daily_categories"], [["医疗", 20001]])
+
+    def test_old_daily_predictions_are_ignored_but_manual_choices_persist(self):
+        def buy(order, cents):
+            return Transaction("微信", order, "2026-12-01 09:00:00", "商户", "商品",
+                               "商户消费", "支出", cents, "支付成功")
+        ids = self.add_trades(buy("small", 900), buy("large", 25000), buy("manual", 900))
+        with database(self.path) as conn:
+            conn.execute("UPDATE trades SET initial_daily='no', daily_source='peers' WHERE id=?", (ids["small"],))
+            conn.execute("UPDATE trades SET initial_daily='yes', daily_source='peers' WHERE id=?", (ids["large"],))
+        self.fetch("/api/daily", {"ids": [ids["manual"]], "choice": "no"})
+        self.add_trades(buy("similar", 900))
+        data = self.fetch("/api/ledger", query={"budget_month": "2026-12"})
+        choices = {r["order_id"]: r["daily_choice"] for r in data["rows"]}
+        self.assertEqual(choices, {"small": "yes", "large": "no", "manual": "no", "similar": "yes"})
+        self.assertEqual(data["budget"]["spent"], 1800)
 
     def test_settled_income_independent_of_optional_aa_links(self):
         def tx(order, amount, kind, direction, status, date="2026-12-01"):
@@ -561,19 +571,3 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(report()["budget"]["remaining"], 200000)
         self.fetch("/api/budget/income", {"id":ident, "kind":"auto"})
         self.assertEqual(report()["budget"]["remaining"], 200880)
-
-    def test_daily_model_learns_across_prices_and_months_from_manual_feedback(self):
-        def buy(key, cents, day):
-            return Transaction("微信", key, day + " 10:00:00", "测试团购平台", "团购-订单" + key,
-                               "商户消费", "支出", cents, "支付成功")
-        ids = self.add_trades(buy("100001", 495, "2026-11-01"), buy("100002", 565, "2026-11-02"))
-        for trade_id in ids.values():
-            self.fetch("/api/daily", {"ids":[trade_id], "choice":"yes"})
-        ids = self.add_trades(buy("100003", 612, "2026-12-01"), buy("100004", 2000, "2026-12-01"))
-        def row(key):
-            return next(r for r in self.fetch("/api/ledger")["rows"] if r["order_id"] == key)
-        self.assertEqual((row("100003")["daily_choice"],row("100003")["daily_source"]), ("yes","peers"))
-        self.assertIsNone(row("100004")["daily_choice"])
-        self.fetch("/api/daily", {"ids":[ids["100002"]], "choice":"no"})
-        self.assertEqual((row("100003")["daily_choice"],row("100003")["daily_source"]), (None,"conflict"))
-        self.assertEqual(row("100002")["daily_choice"], "no")

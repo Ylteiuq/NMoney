@@ -123,6 +123,10 @@ function applyRoute() {
   const params = new URLSearchParams(hash);
   const rangeIds = ["period", "start", "end", "platform"];
   const previousRange = rangeIds.map(id => $(id).value);
+  if (params.get("bucket") === "医疗单列") {
+    params.set("category", "医疗");
+    params.set("bucket", "实际支付");
+  }
   state.category = params.get("category") || "";
   state.merchant = null;
   $("merchant-summary").open = false;
@@ -188,7 +192,7 @@ async function refresh() {
   const url = "/api/ledger?" + query;
   const data = await request(url);
   if (version !== state.request) return;
-  if (!Array.isArray(data.daily_categories) || !data.settled_income_budget) {
+  if (!data.daily_amount_rule) {
     $(state.page).hidden = true;
     throw new Error("正在运行旧版后端。请重启 NMoney 服务后刷新，读取更新后的账本。");
   }
@@ -230,7 +234,7 @@ function renderClusters() {
     const pending = rows.filter(r => !r.daily_choice).length;
     const title = idx === -1 ? "未找到相似项" : names.slice(0, 2).join("、") + (names.length > 2 ? "等" : "");
     const total = rows.reduce((sum, r) => sum + r.cents, 0);
-    const items = sortedRows(rows, "recent").map(r => tradeRow(r, {gross: true})).join("");
+    const items = sortedRows(rows, "recent").map(r => tradeRow(r, {basis: "gross"})).join("");
     return `<details class="panel cluster" data-cluster="${key}" ${opened.has(key) ? "open" : ""}>
       <summary><strong>${escapeHTML(title)}</strong><span>${rows.length} 笔 · 原付 ${money(total)} · ${pending} 笔待确认</span></summary>
       ${idx >= 0 && pending ? `<div class="cluster-actions"><button class="quiet" data-group="${idx}" data-choice="yes">将待确认的 ${pending} 笔计入日常</button>
@@ -282,9 +286,6 @@ function renderBudget(budget) {
   $("budget-meter").style.width = Math.min(100, percent ?? (used > 0 ? 100 : 0)) + "%";
   $("budget-equation").textContent = "本月收入 " + money(budget.total) +
     " − 日常开支 " + money(used);
-  $("budget-medical").hidden = !budget.medical;
-  $("budget-medical").textContent = "医疗另计 " + money(budget.medical || 0) + " ›";
-  $("budget-medical").href = "#" + new URLSearchParams({period: budget.month, bucket: "医疗单列"});
   $("base-amount").value = budget.base / 100;
   $("budget-lending").value = budget.lending;
   $("reconciliation-left").textContent = money(budget.reconciliation_remaining);
@@ -536,7 +537,7 @@ function renderFundOrders() {
   const rows = state.ledger.rows.filter(row => row.fund === state.fund);
   $("fund-name").textContent = state.fund;
   $("fund-total").textContent = money(fund ? fund[1].cents : 0);
-  $("fund-list").innerHTML = rows.map(row => tradeRow(row, {gross: true})).join("");
+  $("fund-list").innerHTML = rows.map(row => tradeRow(row, {basis: "gross"})).join("");
 }
 
 function renderDrill(selectedCategory = $("drill-category").value) {
@@ -553,16 +554,22 @@ function renderDrill(selectedCategory = $("drill-category").value) {
   const visible = rows.filter((r) => !$("drill-category").value || category(r) === $("drill-category").value);
   const amount = r => daily ? (r.daily_cents ?? r.personal ?? 0) : r.net;
   $("drill-total").textContent = visible.length + " 笔 · " + money(visible.reduce((total, r) => total + amount(r), 0));
-  $("drill-trades").innerHTML = sortedRows(visible, $("drill-sort").value, amount).map(r => tradeRow(r, {dailyView: daily})).join("") ||
+  $("drill-trades").innerHTML = sortedRows(visible, $("drill-sort").value, amount).map(r => tradeRow(r, {basis: daily ? "daily" : "net"})).join("") ||
     '<p class="hint">当前范围没有符合条件的消费。</p>';
 }
 
+function tradeAmount(row, basis) {
+  if (basis === "daily") return row.daily_cents;
+  if (basis === "paid") return row.paid_cents;
+  if (basis === "gross") return row.cents;
+  return row.outflow ? row.personal : row.net;
+}
+
 function displayedAmount(row, basis) {
-  const net = row.outflow ? row.personal : row.net;
-  const amount = basis === "daily" ? row.daily_cents ?? net : basis === "gross" ? row.cents : net;
+  const amount = tradeAmount(row, basis);
   const incoming = row.direction === "收入" && row.income_status !== "waiting";
   const sign = amount > 0 ? (incoming ? "+" : row.outflow ? "−" : "") : "";
-  return {net, incoming, text: amount === null ? "退款待核对" : sign + money(amount)};
+  return {amount, incoming, text: amount === null ? "退款待核对" : sign + money(amount)};
 }
 
 function dailySelect(row) {
@@ -582,7 +589,8 @@ function renderTradeDetails() {
   info.push(["交易时间", row.time], ["支付平台", row.platform], ["收支类型", row.direction],
     ["交易状态", row.status], ["订单号", row.order_id], ["原始金额", money(row.cents)]);
   const ledger = [["用途", row.category], ["统计状态", row.bucket]];
-  if (row.outflow) info.push(["个人实付", row.personal === null ? "退款待核对" : money(row.personal)]);
+  if (row.outflow) info.push(["退款后付款", row.paid_cents === null ? "退款待核对" : money(row.paid_cents)],
+    ["个人承担", row.personal === null ? "退款待核对" : money(row.personal)]);
   if (row.loan) {
     ledger.push(["已还本金", money(row.loan.repaid)], ["待还本金", money(row.loan.outstanding)]);
     if (row.loan.closed) ledger.push(["结清差额计日常", money(row.loan.daily_loss)]);
@@ -590,7 +598,7 @@ function renderTradeDetails() {
   if (row.daily) ledger.push(["计入日常的金额", row.daily_cents === null ? "退款待核对" : money(row.daily_cents)]);
   if (row.note) ledger.push(["备注", row.note]);
   if (row.outflow) ledger.push(["日常归属", row.daily_choice === "yes" ? "日常" : row.daily_choice === "no" ? "非日常" : "待确认"],
-    ["判断来源", row.daily_lock || (row.manual_daily ? "手动选择" : row.over_daily_cap ? "超过单笔上限，默认非日常" : row.daily_source === "peers" ? "相似商品和价位的人工标记一致" : row.daily_source === "conflict" ? "人工标记有分歧" : row.daily_choice ? "自动初分" : "证据不足")]);
+    ["判断来源", row.daily_lock || (row.manual_daily ? "手动选择" : row.over_daily_cap ? "超过单笔上限，默认非日常" : row.paid_cents === null ? "退款金额待核对" : "未超过单笔上限，默认日常")]);
   for (const receipt of row.receipts) ledger.push(["关联的 AA 回款", receipt.time.slice(0, 10) + " · " + receipt.merchant + " · " + money(receipt.cents)]);
   if (row.over_daily_cap && row.daily && !row.daily_lock) ledger.push(["上限例外", "已手动计入"]);
   if (row.income_status) ledger.push(["收入归属", incomeLabels[row.income_kind] || "待核对"]);
@@ -603,7 +611,7 @@ function renderTradeDetails() {
   }
   edit += dailySelect(row) || incomeQuickSelect(row);
   const shown = displayedAmount(row, state.tradeBasis);
-  const basisLabel = state.tradeBasis === "gross" ? "账单原额" : state.tradeBasis === "daily" ? "计入日常" :
+  const basisLabel = state.tradeBasis === "gross" ? "账单原额" : state.tradeBasis === "daily" ? "计入日常" : state.tradeBasis === "paid" ? "退款后付款" :
     row.outflow ? "个人实付" : row.direction === "收入" ? (row.income_status === "waiting" ? "待到账金额" : "收入金额") : "流水金额";
   const body = $("trade-content");
   const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset : null;
@@ -619,15 +627,15 @@ function renderTradeDetails() {
   }
 }
 
-function tradeRow(row, {gross = false, dailyView = false, columns = false} = {}) {
-  const basis = dailyView ? "daily" : gross ? "gross" : "net";
-  const {net, incoming, text} = displayedAmount(row, basis);
-  const shownCents = dailyView ? row.daily_cents : net;
+function tradeRow(row, {basis = "net", columns = false} = {}) {
+  const {amount, incoming, text} = displayedAmount(row, basis);
   let amountNote = "";
-  if (row.received && !gross && !dailyView && row.daily && row.daily_cents !== net) {
+  if (row.received && basis === "net" && row.daily && row.daily_cents !== amount) {
     amountNote = "计入日常 " + money(row.daily_cents);
-  } else if (shownCents !== row.cents) {
-    amountNote = gross ? (net === null ? "退款待核对" : "实付 " + money(net)) : "原付 " + money(row.cents);
+  } else if (basis === "gross" && row.personal !== row.cents && row.outflow) {
+    amountNote = row.personal === null ? "退款待核对" : "实付 " + money(row.personal);
+  } else if (amount !== row.cents) {
+    amountNote = "原付 " + money(row.cents);
   }
   const waiting = row.income_status === "waiting";
   const badge = ({"餐饮":"meal", "校园消费":"meal", "日用":"bag", "美团":"bag", "医疗":"health",
@@ -685,13 +693,15 @@ function renderDetails() {
   const bucket = $("bucket").value;
   const matchesSearch = transactionSearch($("search").value);
   const dailyFilters = {"日常待确认": null, "已确认日常": "yes", "已确认非日常": "no"};
-  const gross = bucket === "全部支出" || bucket === "日常待确认" || bucket === "已确认非日常";
+  const gross = bucket === "全部支出" || bucket === "日常待确认";
   const dailyView = bucket === "已确认日常";
-  const amount = r => dailyView ? (r.daily_cents ?? r.personal ?? 0) : gross ? r.cents : r.outflow ? r.personal || 0 : r.net;
+  const basis = dailyView ? "daily" : bucket === "已确认非日常" ? "paid" : gross ? "gross" : "net";
+  const amount = row => tradeAmount(row, basis) ?? 0;
   const matchesBucket = row => {
     if (bucket === "账单转入") return row.income_status || row.group_receipt;
     if (bucket === "实际支付") return row.payment;
     if (bucket === "全部支出") return row.outflow;
+    if (bucket === "已确认非日常" && row.daily_lock) return false;
     if (Object.hasOwn(dailyFilters, bucket)) return row.outflow && row.daily_choice === dailyFilters[bucket];
     return !bucket || row.bucket === bucket;
   };
@@ -714,10 +724,10 @@ function renderDetails() {
     const heading = (sort === "recent" || sort === "oldest") && day !== previousDay
       ? `<h3 class="bill-date">${escapeHTML(day)}</h3>` : "";
     previousDay = day;
-    return heading + tradeRow(row, {gross, dailyView, columns: true});
+    return heading + tradeRow(row, {basis, columns: true});
   }).join("") || '<p class="hint">没有符合条件的交易。</p>';
-  $("row-count").textContent = rows.length + " 笔交易" + (gross || state.category || bucket === "已确认日常" || bucket === "医疗单列" || bucket === "实际支付" ?
-    (gross ? " · 原付合计 " : dailyView ? " · 日常开支合计 " : " · 已知实付合计 ") + money(rows.reduce((sum, row) => sum + amount(row), 0)) : "");
+  $("row-count").textContent = rows.length + " 笔交易" + (gross || state.category || bucket === "已确认日常" || bucket === "已确认非日常" || bucket === "实际支付" ?
+    (gross ? " · 原付合计 " : dailyView ? " · 日常开支合计 " : basis === "paid" ? " · 退款后付款合计 " : " · 已知实付合计 ") + money(rows.reduce((sum, row) => sum + amount(row), 0)) : "");
   if (bucket === "实际支付") {
     const unpriced = rows.filter(row => row.personal === null).length;
     if (unpriced) $("row-count").textContent += " · " + unpriced + " 笔退款待核对，暂未计入";
@@ -728,11 +738,6 @@ function renderDetails() {
   $("page-number").textContent = state.listPage + " / " + pages;
 }
 
-function setExceptionVisibility(row) {
-  $("exception-field").hidden = !state.ledger.over_cap_categories.includes($("category").value) ||
-    !(row.over_daily_cap || row.include_over_cap);
-}
-
 function openEditor(id) {
   const row = state.ledger.rows.find((item) => item.id === id);
   state.editId = id;
@@ -740,9 +745,6 @@ function openEditor(id) {
   $("category").replaceChildren(...state.ledger.choices.map((item) => new Option(item, item)));
   $("category").value = row.category;
   $("note").value = row.note;
-  setExceptionVisibility(row);
-  $("exception").defaultChecked = row.over_daily_cap ? row.daily && !row.daily_lock : Boolean(row.include_over_cap && row.daily);
-  $("exception").checked = $("exception").defaultChecked;
   $("edit-error").textContent = "";
   $("rule").value = "keep";
   $("rule").disabled = !row.merchant || row.merchant === "/";
@@ -1086,13 +1088,10 @@ function bindLedger() {
       if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) $(id).close();
     });
   }
-  on("category", "change", () => setExceptionVisibility(state.ledger.rows.find(r => r.id === state.editId)));
   on("edit-form", "submit", async () => {
     try {
       await post("/api/annotate", { id: state.editId, category: $("category").value,
-        note: $("note").value, rule: $("rule").value,
-        include_over_cap: !$("exception-field").hidden && $("exception").checked !== $("exception").defaultChecked
-          ? $("exception").checked : null });
+        note: $("note").value, rule: $("rule").value });
     } catch (error) {
       $("edit-error").textContent = error.message;
       return;

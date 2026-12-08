@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS trades (
     exported_at TEXT NOT NULL,           -- 含此流水的最新账单导出时间。缺失时存空串，重导比较此值判定快照新旧。
     manual_category TEXT,                -- 用户指定的单笔用途，如「餐饮」。NULL 表示尚未单独指定。
     note TEXT NOT NULL DEFAULT '',       -- 用户填写的单笔备注，默认空串，重导账单时保留。
-    -- 初分的 yes/no 表示日常/非日常。手动退回待确认记 pending，NULL 表示没有初分值。
+    -- 手动退回待确认记 pending。旧版写入的 yes/no 已由实时金额规则取代。
     initial_daily TEXT CHECK(initial_daily IN ('yes','no','pending')),
-    daily_source TEXT,                   -- peers 表示采纳人工近邻样本，conflict 表示人工意见分歧，NULL 表示通用规则。
+    daily_source TEXT,                   -- 旧版日常预测的来源，仅保留以兼容已有账本。
     initial_category TEXT,               -- 相似支出模型推断的用途。NULL 表示未推断，用于补充原本未知的用途。
     UNIQUE(platform, order_id)
 );
@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS included_exceptions (
 -- 用户逐笔确定的日常归属。日常开销与消费用途分别记录。
 CREATE TABLE IF NOT EXISTS daily_choices (
     trade_id INTEGER PRIMARY KEY REFERENCES trades(id), -- 被标记支出的本地 ID，每笔最多一个手动选择。
-    choice TEXT NOT NULL CHECK(choice IN ('yes','no'))  -- yes 计入日常，no 归为非日常，优先于初分结果。
+    choice TEXT NOT NULL CHECK(choice IN ('yes','no'))  -- yes 计入日常，no 归为非日常，优先于金额规则。
 );
 
 -- 多笔群收款、转账或红包回款可以抵扣同一笔原付款，每笔回款只能使用一次。
@@ -93,9 +93,9 @@ CREATE TABLE IF NOT EXISTS loan_settlements (
 -- 全账本共用的整数设置。
 CREATE TABLE IF NOT EXISTS settings (
     name TEXT PRIMARY KEY,               -- 设置键。cap 为单笔上限，budget_lending 决定对账时如何计算借款本金。
-    value INTEGER NOT NULL               -- 键对应的整数值。cap 的单位为分，10000 表示 100 元。
+    value INTEGER NOT NULL               -- 键对应的整数值。cap 的单位为分，20000 表示 200 元。
 );
-INSERT OR IGNORE INTO settings VALUES ('cap', 10000);
+INSERT OR IGNORE INTO settings VALUES ('cap', 20000);
 """
 
 

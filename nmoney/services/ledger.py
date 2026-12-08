@@ -10,7 +10,7 @@ from .clustering import clustered_rows
 from .loans import loan_accounts
 
 from .rules import (
-    CHOICES, LEGACY_CATEGORIES, OVER_CAP_CATEGORIES, after_refund, evaluate, income_status,
+    CHOICES, LEGACY_CATEGORIES, SPENDING, after_refund, evaluate, income_status,
     payment_state, receipts_by_expense, summarize,
 )
 
@@ -43,7 +43,7 @@ def build_dashboard(repo, start="", end="", platform="", loans=None):
             if loan["daily_loss"]:
                 row.update(daily=True, daily_choice="yes", daily_cents=loan["daily_loss"],
                            daily_category="借款结清差额", daily_lock="手动结清，仅差额计日常")
-    return dict(cap=cap, rows=rows, choices=CHOICES, over_cap_categories=OVER_CAP_CATEGORIES, available_months=repo.available_months(), **summarize(rows))
+    return dict(cap=cap, rows=rows, choices=CHOICES, over_cap_categories=("未知",) + SPENDING, available_months=repo.available_months(), **summarize(rows))
 
 
 class LedgerService:
@@ -68,6 +68,7 @@ class LedgerService:
                 data["budget"] = budget_report(repo, budget_month, month_data, loans)
             data["supports_transfer_splits"] = True
             data["settled_income_budget"] = True
+            data["daily_amount_rule"] = True
             data["clusters"] = [[r["id"] for r in group] for group in clustered_rows(data["rows"])]
             return data
 
@@ -168,7 +169,6 @@ class LedgerService:
             raise ValueError("上限必须是非负金额。")
         with self.session() as repo:
             repo.set_cap(cents)
-            classify(repo, "", "", apply=True)
 
     def mark_daily(self, ids, choice, pending_only=False, sync_staged=False):
         if (choice not in ("yes", "no", None) or type(pending_only) is not bool
@@ -199,8 +199,6 @@ class LedgerService:
                     changed += repo.insert_daily_choice(trade_id, choice)
                 else:
                     changed += repo.upsert_daily_choice(trade_id, choice)
-            if changed:
-                classify(repo, "", "", apply=True)
         return changed
 
     def annotate(self, trade_id, category, note="", rule="keep", include_over_cap=None):
@@ -218,7 +216,7 @@ class LedgerService:
                     raise ValueError("请先重新打开借款并解除还款关联，再修改用途。")
             repo.annotate(trade_id, category, note.strip())
             if include_over_cap is not None:
-                if include_over_cap and category not in OVER_CAP_CATEGORIES:
+                if include_over_cap and category not in ("未知",) + SPENDING:
                     raise ValueError("请先选择一项消费用途，再手动计入。")
                 if include_over_cap:
                     repo.include_over_cap(trade_id)

@@ -31,8 +31,8 @@
 | `exported_at` | TEXT NOT NULL | 最近被采纳的账单导出时间，格式为 `YYYY-MM-DD HH:MM:SS`。文件无导出时间时存空串，可新增订单，不能覆盖已有快照。 |
 | `manual_category` | TEXT，可空 | 用户给本笔付款指定的用途，优先于商户规则和自动分类。`NULL` 表示没有逐笔标注。 |
 | `note` | TEXT NOT NULL，默认空串 | 用户给本笔流水写的备注，重导时保留。 |
-| `daily_source` | TEXT，可空 | peers 表示沿用同类商品的人工偏好，conflict 表示发现分歧，NULL 表示通用规则。 |
-| `initial_daily` | TEXT，可空 | `yes` / `no` 是初分给出的日常归属。`NULL` 表示没有初分值。`pending` 表示用户主动退回待确认，后续初分保留该决定。 |
+| `daily_source` | TEXT，可空 | 旧版近邻预测的来源，仅用于兼容旧账本。 |
+| `initial_daily` | TEXT，可空 | `pending` 表示用户主动退回待确认。旧版的 `yes` / `no` 预测值已由实时金额规则取代。 |
 | `initial_category` | TEXT，可空 | 初分模型推断的用途。`NULL` 表示没有写入推断用途。仅在未指定单笔或商户用途、规则也无法判定时用于补全。 |
 
 ### merchant_rules
@@ -56,7 +56,7 @@
 | 字段 | SQLite 类型 | 含义 |
 | --- | --- | --- |
 | `trade_id` | INTEGER PRIMARY KEY，外键 | 被手工标记支出的 `trades.id`，每笔至多一个手工决定。 |
-| `choice` | TEXT NOT NULL | 只能取 `yes`（计入日常）或 `no`（非日常）。读取时优先于 `initial_daily`。退回待确认时删除此行并在原单标记 `pending`。 |
+| `choice` | TEXT NOT NULL | 只能取 `yes`（计入日常）或 `no`（非日常）。读取时优先于单笔上限。退回待确认时删除此行并在原单标记 `pending`。 |
 
 ### aa_links
 
@@ -72,7 +72,7 @@
 | 字段 | SQLite 类型 | 含义 |
 | --- | --- | --- |
 | `name` | TEXT PRIMARY KEY | 设置名称。目前的 `cap` 是计入消费的单笔上限，作用于整个账本。 |
-| `value` | INTEGER NOT NULL | 对应设置的整数值。初始化为 `cap` 填入 `10000`（100 元），再次启动保留用户已修改的值。 |
+| `value` | INTEGER NOT NULL | 对应设置的整数值。初始化为 `cap` 填入 `20000`（200 元），再次启动保留用户已修改的值。 |
 
 在 SQLite 命令行执行 `PRAGMA table_info(trades);` 可核对本地表的列、默认值和主键，用 `PRAGMA foreign_key_list(aa_links);` 可查看两个外键的实际指向。
 

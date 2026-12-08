@@ -34,14 +34,13 @@ def budget_report(repo, month, month_data, loans):
     incomes = []
     payments = lent = returned = medical = loan_loss = 0
     for row in month_data["rows"]:
-        if row["payment"]:
+        if row["payment"] and row["paid_cents"] is not None:
+            payments += row["paid_cents"]
             if row["category"] == "医疗":
-                medical += row["paid_cents"] or 0
-            elif row["paid_cents"] is not None:
-                payments += row["paid_cents"]
-                if row["category"] == "借出":
-                    lent += row["paid_cents"]
-                    loan_loss += row["daily_cents"] or 0
+                medical += row["paid_cents"]
+            elif row["category"] == "借出":
+                lent += row["paid_cents"]
+                loan_loss += row["daily_cents"] or 0
         status = row["income_status"]
         if not status:
             continue

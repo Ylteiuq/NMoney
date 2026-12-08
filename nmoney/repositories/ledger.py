@@ -111,9 +111,8 @@ class LedgerRepository:
             ON CONFLICT(trade_id) DO UPDATE SET choice=excluded.choice WHERE choice != excluded.choice""",
                                  (trade_id, choice)).rowcount
 
-    def set_initial_classification(self, trade_id, choice, category, source):
-        self.conn.execute("UPDATE trades SET initial_daily=?, initial_category=?, daily_source=? WHERE id=?",
-                          (choice, category, source, trade_id))
+    def set_initial_category(self, trade_id, category):
+        self.conn.execute("UPDATE trades SET initial_category=? WHERE id=?", (category, trade_id))
 
     def loan_repayments(self):
         return self.conn.execute("""SELECT t.*, l.loan_id, l.cents AS allocated FROM loan_repayments l

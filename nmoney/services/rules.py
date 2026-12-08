@@ -5,12 +5,10 @@ from decimal import Decimal
 import re
 
 
-DAILY = ("餐饮", "校园消费", "日用", "交通")
-SPENDING = DAILY + ("美团", "医疗", "会员订阅", "休闲", "人情", "其他消费")
+SPENDING = ("餐饮", "校园消费", "日用", "交通", "美团", "医疗", "会员订阅", "休闲", "人情", "其他消费")
 LEGACY_CATEGORIES = {"咖啡": "餐饮", "数码": "休闲", "洗衣": "日用"}
 EXCLUSIONS = ("借出", "代付待回款", "投资理财", "内部划转", "其他非消费")
 CHOICES = ("未知",) + SPENDING + EXCLUSIONS
-OVER_CAP_CATEGORIES = tuple(category for category in SPENDING if category != "医疗")
 
 # 平台大类有时只是商户注册时填的，商品说明往往更具体。
 KEYWORDS = (
@@ -26,17 +24,6 @@ KEYWORDS = (
     ("人情", ("生日", "礼金")),
 )
 PLATFORM_CATEGORIES = {"餐饮美食": "餐饮", "日用百货": "日用", "交通出行": "交通", "医疗健康": "医疗"}
-
-
-NON_DAILY = (set(SPENDING + EXCLUSIONS) - set(DAILY) - {"美团"}) | {"已退款"}
-
-
-def daily_default(category):
-    if category in DAILY:
-        return "yes"
-    if category in NON_DAILY:
-        return "no"
-    return None
 
 
 def payment_state(tx):
@@ -55,8 +42,11 @@ def payment_state(tx):
     if "全额退款" in status or status in {"已退款", "退款成功"}:
         return "已退款"
     if "部分退款" in status or "已退款" in status:
-        if refunded_cents(status) is None:
+        refunded = refunded_cents(status)
+        if refunded is None:
             return "退款待核对"
+        if refunded >= tx["cents"]:
+            return "已退款"
     elif "退款" in status:
         return "退款待核对"
     if any(word in status for word in ("交易关闭", "已关闭", "已撤销", "支付失败", "待付款", "等待付款", "未支付")):
@@ -158,16 +148,14 @@ def evaluate(tx, cap, receipts=()):
         paid = after_refund(tx)
         refund = tx["cents"] - paid
         net = max(0, paid - received)
-    initial = tx["initial_daily"]
-    manual_daily = tx["daily_choice"] or ("pending" if initial == "pending" else None)
+    # 旧初分的 yes/no 已停用。pending 仅由用户主动退回待确认时写入。
+    manual_daily = tx["daily_choice"] or ("pending" if tx["initial_daily"] == "pending" else None)
     # 兼容历史的超限例外。用户后来逐笔改为非日常或待确认时，以新决定为准。
     if manual_daily is None and tx["include_over_cap"]:
         manual_daily = "yes"
     over_cap = state == "支出" and paid > cap
     if state != "支出":
         bucket, category = "非消费", state
-    elif category == "医疗":
-        bucket = "医疗单列"
     elif category in EXCLUSIONS:
         bucket = "非消费"
     elif over_cap and manual_daily != "yes":
@@ -177,15 +165,6 @@ def evaluate(tx, cap, receipts=()):
     else:
         bucket = "已计入"
     outflow = is_outflow(tx)
-    # 规则也适用于旧流水。显式撤回为待确认优先于规则；用途更正后立即更新默认值。
-    automatic = daily_default(category) or (initial if initial in ("yes", "no") else None)
-    if tx["daily_source"] in ("peers", "conflict"):
-        automatic = initial if initial in ("yes", "no") else None
-    if over_cap:
-        automatic = "no"
-    daily_choice = None if manual_daily == "pending" else manual_daily or automatic
-    if not outflow:
-        daily_choice = None
     personal = net
     if state == "退款待核对":
         paid = personal = None
@@ -194,18 +173,22 @@ def evaluate(tx, cap, receipts=()):
         paid = personal = 0
         refund = tx["cents"]
     lock = None
+    automatic = None
     if outflow:
-        if category in ("医疗", "借出", "投资理财"):
+        if state == "支出" and category not in EXCLUSIONS:
+            automatic = "no" if over_cap else "yes"
+        elif state != "退款待核对":
             lock = category + "单列"
-        elif over_cap and category in EXCLUSIONS:
-            lock = category + "单列"
-        if lock:
-            daily_choice = "no"
+            automatic = "no"
+    daily_choice = automatic
+    if outflow and not lock and manual_daily:
+        daily_choice = None if manual_daily == "pending" else manual_daily
     return dict(tx, over_daily_cap=over_cap, daily_lock=lock, daily_cents=paid if daily_choice == "yes" else 0, daily_category=category,
                 manual_category=manual, merchant_category=merchant, category=category,
                 bucket=bucket, net=net, editable=state == "支出",
                 outflow=outflow, paid_cents=paid if outflow else None, personal=personal if outflow else None,
                 payment=outflow and category not in ("投资理财", "内部划转"), refund_cents=refund,
+                initial_daily="pending" if tx["initial_daily"] == "pending" else automatic, daily_source=None,
                 manual_daily=manual_daily, daily_choice=daily_choice,
                 daily=outflow and daily_choice == "yes", group_receipt=is_group_receipt(tx),
                 receipts=receipts, received=received, fund=investment_product(tx))
