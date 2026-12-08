@@ -188,7 +188,7 @@ async function refresh() {
   const url = "/api/ledger?" + query;
   const data = await request(url);
   if (version !== state.request) return;
-  if (!Array.isArray(data.daily_categories) || !data.supports_transfer_splits) {
+  if (!Array.isArray(data.daily_categories) || !data.settled_income_budget) {
     $(state.page).hidden = true;
     throw new Error("正在运行旧版后端。请重启 NMoney 服务后刷新，读取更新后的账本。");
   }
@@ -268,6 +268,9 @@ function renderBudget(budget) {
   const [year, month] = budget.month.split("-");
   $("budget-period").textContent = year + " 年 " + Number(month) + " 月 · 全平台";
   $("sheet-income").textContent = money(budget.total);
+  const parts = ["生活费 " + money(budget.base), "账单收入 " + money(budget.extra)];
+  if (budget.manual) parts.push("手工补记 " + money(budget.manual));
+  $("income-breakdown").textContent = parts.join(" + ");
   const left = budget.remaining;
   $("budget-title").textContent = left < 0 ? "本月日常预算已超支" : "本月日常还能花";
   $("budget-left").textContent = money(Math.abs(left));
@@ -338,7 +341,7 @@ function renderBudget(budget) {
       link.type = "button";
       link.className = "row-action";
       link.dataset.receipt = income.id;
-      link.textContent = income.linked_expense_id ? "已抵扣 · " + income.linked_merchant : "关联原付款";
+      link.textContent = income.linked_expense_id ? "已关联 · " + income.linked_merchant : "关联原付款";
       label.append(link);
     }
     const control = document.createElement("label");
@@ -411,13 +414,12 @@ function renderOverview(data) {
       data.funds.map(([name, fund]) => `<tr><td><button class="fund-link" data-fund="${escapeHTML(name)}" aria-haspopup="dialog">${escapeHTML(name)} ›</button></td>
         <td>${fund.count}</td><td class="money">${money(fund.cents)}</td></tr>`).join("")}</tbody></table>` :
     '<div class="empty-state compact"><svg class="icon" aria-hidden="true"><use href="#icon-trend"/></svg><p>当前范围内没有理财买入。</p></div>';
-  const receipts = data.rows.filter(row => row.group_receipt || (row.income_kind === "split" && row.income_status === "settled"));
-  const pendingReceipts = receipts.filter((row) => !row.linked_expense_id).length;
-  $("aa-count").textContent = pendingReceipts ? pendingReceipts + " 笔待关联" : receipts.length ? "全部已关联" : "";
+  const receipts = data.rows.filter(row => row.income_kind === "split" && row.income_status === "settled");
+  $("aa-count").textContent = receipts.length ? receipts.length + " 笔 · 已计入收入" : "";
   $("aa-list").innerHTML = receipts.map((row) => `
     <div class="aa-item"><div>${escapeHTML(row.merchant)} · ${money(row.cents)}
       <small>${escapeHTML(row.time.slice(0, 16))}</small>
-      <small>${row.linked_expense_id ? escapeHTML(row.linked_time.slice(5, 10) + " " + row.linked_merchant + " · " + row.linked_status) : "尚未抵扣消费"}</small></div>
+      <small>${row.linked_expense_id ? escapeHTML(row.linked_time.slice(5, 10) + " " + row.linked_merchant + " · " + row.linked_status) : "未关联原付款"}</small></div>
       <button class="row-action" data-receipt="${row.id}">${row.linked_expense_id ? "修改关联" : "关联付款"}</button></div>`
   ).join("") || '<div class="empty-state compact"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><p>当前范围没有 AA 回款。</p></div>';
   renderDrill();
@@ -585,17 +587,18 @@ function renderTradeDetails() {
     ledger.push(["已还本金", money(row.loan.repaid)], ["待还本金", money(row.loan.outstanding)]);
     if (row.loan.closed) ledger.push(["结清差额计日常", money(row.loan.daily_loss)]);
   }
+  if (row.daily) ledger.push(["计入日常的金额", row.daily_cents === null ? "退款待核对" : money(row.daily_cents)]);
   if (row.note) ledger.push(["备注", row.note]);
   if (row.outflow) ledger.push(["日常归属", row.daily_choice === "yes" ? "日常" : row.daily_choice === "no" ? "非日常" : "待确认"],
     ["判断来源", row.daily_lock || (row.manual_daily ? "手动选择" : row.over_daily_cap ? "超过单笔上限，默认非日常" : row.daily_source === "peers" ? "相似商品和价位的人工标记一致" : row.daily_source === "conflict" ? "人工标记有分歧" : row.daily_choice ? "自动初分" : "证据不足")]);
-  for (const receipt of row.receipts) ledger.push(["AA 回款抵扣", receipt.time.slice(0, 10) + " · " + receipt.merchant + " · " + money(receipt.cents)]);
+  for (const receipt of row.receipts) ledger.push(["关联的 AA 回款", receipt.time.slice(0, 10) + " · " + receipt.merchant + " · " + money(receipt.cents)]);
   if (row.over_daily_cap && row.daily && !row.daily_lock) ledger.push(["上限例外", "已手动计入"]);
   if (row.income_status) ledger.push(["收入归属", incomeLabels[row.income_kind] || "待核对"]);
   if (row.linked_expense_id) ledger.push(["关联付款", row.linked_merchant]);
   let edit = "";
   if (row.editable) {
     edit = `<button class="quiet" data-edit="${row.id}">编辑用途</button>`;
-  } else if (row.group_receipt || row.income_kind === "split") {
+  } else if (row.income_kind === "split" && row.income_status === "settled") {
     edit = `<button class="quiet" data-receipt="${row.id}">关联付款</button>`;
   }
   edit += dailySelect(row) || incomeQuickSelect(row);
@@ -619,6 +622,13 @@ function renderTradeDetails() {
 function tradeRow(row, {gross = false, dailyView = false, columns = false} = {}) {
   const basis = dailyView ? "daily" : gross ? "gross" : "net";
   const {net, incoming, text} = displayedAmount(row, basis);
+  const shownCents = dailyView ? row.daily_cents : net;
+  let amountNote = "";
+  if (row.received && !gross && !dailyView && row.daily && row.daily_cents !== net) {
+    amountNote = "计入日常 " + money(row.daily_cents);
+  } else if (shownCents !== row.cents) {
+    amountNote = gross ? (net === null ? "退款待核对" : "实付 " + money(net)) : "原付 " + money(row.cents);
+  }
   const waiting = row.income_status === "waiting";
   const badge = ({"餐饮":"meal", "校园消费":"meal", "日用":"bag", "美团":"bag", "医疗":"health",
     "交通":"transit", "休闲":"ticket", "投资理财":"trend", "收入":"transfer", "内部划转":"transfer"})[row.category] || "wallet";
@@ -628,8 +638,7 @@ function tradeRow(row, {gross = false, dailyView = false, columns = false} = {})
   return `<div class="bill-row"><button type="button" class="bill" data-trade="${row.id}" data-basis="${basis}" aria-haspopup="dialog"><span class="bill-icon bill-${badge}" aria-hidden="true"><svg class="icon"><use href="#icon-${badge}"/></svg></span>
       <span class="bill-text"><strong>${escapeHTML(merchantLabel(row))}</strong><small>${waiting ? "待到账 · " : ""}<span class="inline-context">${platform} · </span>${escapeHTML(product)}<span class="inline-context"> · ${time}</span></small></span>
       ${columns ? `<span class="bill-platform">${platform}<small>${time}</small></span>` : ""}
-      <span class="bill-amount${incoming ? " income" : ""}">${text}${net !== row.cents ?
-        `<small>${gross ? (net === null ? "退款待核对" : "实付 " + money(net)) : "原付 " + money(row.cents)}</small>` : ""}</span>
+      <span class="bill-amount${incoming ? " income" : ""}">${text}${amountNote ? `<small>${amountNote}</small>` : ""}</span>
       <span class="arrow" aria-hidden="true">›</span></button>${dailySelect(row) || incomeQuickSelect(row)}</div>`;
 }
 
@@ -749,7 +758,7 @@ async function openReceipt(id) {
   $("aa-label").textContent = row.time + " · " + row.merchant + " · 收到 " + money(row.cents);
   const options = candidates.map((r) => new Option(
     r.time.slice(0,16) + " · " + r.platform + " · " + r.merchant + " · " + money(r.cents) + " · " + r.product, r.id));
-  $("aa-target").replaceChildren(new Option("标为 AA，稍后关联原付款", ""), ...options);
+  $("aa-target").replaceChildren(new Option("不关联原付款", ""), ...options);
   $("aa-target").value = row.linked_expense_id || "";
   $("aa-error").textContent = "";
   $("aa-editor").showModal();
@@ -910,11 +919,6 @@ function bindLedger() {
     const tradeId = Number(select.dataset.incomeId);
     select.disabled = true;
     try {
-      if (kind === "split") {
-        select.value = select.dataset.savedValue;
-        await openReceipt(tradeId);
-        return;
-      }
       await post("/api/budget/income", {id: tradeId, kind: kind === "loan" ? "repayment" : kind, loan_id: kind === "loan" ? Number(id) : null, supplement_id: id});
       select.dataset.savedValue = select.value;
       await refresh();

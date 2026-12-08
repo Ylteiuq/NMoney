@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 from .clustering import clustered_rows, grams
-from .rules import SPENDING, daily_default, evaluate, is_outflow, receipts_by_expense
+from .rules import SPENDING, daily_default, evaluate, is_outflow
 
 
 def text_key(value):
@@ -75,11 +75,10 @@ def classify(repo, start, end, apply=False):
     # 复算时从平台字段和人工标注重建用途，旧预测不能投票给新预测。
     rows = []
     existing = {}
-    receipts = receipts_by_expense(repo.receipt_links())
     for tx in repo.trades("", "", ""):
         if is_outflow(tx):
             existing[tx["id"]] = (tx["initial_daily"], tx["initial_category"], tx["daily_source"])
-            rows.append(evaluate(dict(tx, initial_category=None), cap, receipts.get(tx["id"], ())))
+            rows.append(evaluate(dict(tx, initial_category=None), cap))
     daily_model = DailyNeighbors(rows)
     rows = [row for row in rows if (not start or row["time"][:10] >= start) and (not end or row["time"][:10] <= end)]
     groups = clustered_rows(rows)

@@ -10,7 +10,7 @@ from .clustering import clustered_rows
 from .loans import loan_accounts
 
 from .rules import (
-    CHOICES, LEGACY_CATEGORIES, OVER_CAP_CATEGORIES, after_refund, can_split_receipt, evaluate, income_status,
+    CHOICES, LEGACY_CATEGORIES, OVER_CAP_CATEGORIES, after_refund, evaluate, income_status,
     payment_state, receipts_by_expense, summarize,
 )
 
@@ -24,7 +24,7 @@ def build_dashboard(repo, start="", end="", platform="", loans=None):
     cap = repo.cap()
     receipts = linked_receipts(repo)
     if loans is None:
-        loans = loan_accounts(repo, cap, receipts)
+        loans = loan_accounts(repo, cap)
     repayments = {r["id"]: (loan["id"], r["credited"]) for loan in loans.values() for r in loan["repayments"]}
     rows = [evaluate(row, cap, receipts.get(row["id"], [])) for row in repo.trades(start, end, platform)]
     supplements = {}
@@ -58,7 +58,7 @@ class LedgerService:
 
     def dashboard(self, start="", end="", platform="", budget_month=""):
         with self.session() as repo:
-            loans = loan_accounts(repo, repo.cap(), linked_receipts(repo))
+            loans = loan_accounts(repo, repo.cap())
             data = build_dashboard(repo, start, end, platform, loans)
             if budget_month:
                 validate_month(budget_month)
@@ -67,6 +67,7 @@ class LedgerService:
                 month_data = data if (start, end, platform) == (first, last, "") else build_dashboard(repo, first, last, loans=loans)
                 data["budget"] = budget_report(repo, budget_month, month_data, loans)
             data["supports_transfer_splits"] = True
+            data["settled_income_budget"] = True
             data["clusters"] = [[r["id"] for r in group] for group in clustered_rows(data["rows"])]
             return data
 
@@ -102,7 +103,7 @@ class LedgerService:
                 raise ValueError("请选择有效的收入流水和归属。")
             if kind == "split" and income_status(row) != "settled":
                 raise ValueError("只有已到账的收入可以用于 AA 分摊。")
-            accounts = loan_accounts(repo, repo.cap(), linked_receipts(repo))
+            accounts = loan_accounts(repo, repo.cap())
             previous = next((loan for loan in accounts.values()
                              if any(r["id"] == trade_id for r in loan["repayments"])), None)
             if previous and previous["id"] == loan_id and kind == "repayment":
@@ -126,15 +127,15 @@ class LedgerService:
                 if not any(s["id"] == supplement_id and s["cents"] == row["cents"]
                            and s["trade_id"] in (None, trade_id) for s in entries):
                     raise ValueError("请选择本月尚未匹配的同金额补记。")
-            if kind != "split" and repo.unlink_receipt(trade_id):
-                classify(repo, "", "", apply=True)
+            if kind != "split":
+                repo.unlink_receipt(trade_id)
             repo.set_income_choice(trade_id, kind, supplement_id if kind == "matched" else None)
 
     def settle_loan(self, loan_id, closed):
         if type(closed) is not bool:
             raise ValueError("请选择结清或重新打开。")
         with self.session(immediate=True) as repo:
-            accounts = loan_accounts(repo, repo.cap(), linked_receipts(repo))
+            accounts = loan_accounts(repo, repo.cap())
             if loan_id not in accounts:
                 raise ValueError("请选择一笔借出。")
             row = repo.trade(loan_id)
@@ -212,7 +213,7 @@ class LedgerService:
             if category not in CHOICES:
                 raise ValueError("请选择列表中的用途。")
             if row["manual_category"] == "借出" and category != "借出":
-                loan = loan_accounts(repo, repo.cap(), linked_receipts(repo)).get(trade_id)
+                loan = loan_accounts(repo, repo.cap()).get(trade_id)
                 if loan and (loan["closed"] or loan["repayments"]):
                     raise ValueError("请先重新打开借款并解除还款关联，再修改用途。")
             repo.annotate(trade_id, category, note.strip())
@@ -224,8 +225,7 @@ class LedgerService:
                     repo.upsert_daily_choice(trade_id, "yes")
                 else:
                     removed = repo.remove_exception(trade_id)
-                    received = sum(r["cents"] for r in linked_receipts(repo).get(trade_id, ()))
-                    if removed or (after_refund(row) - received > repo.cap() and repo.has_daily_choice(trade_id)):
+                    if removed or (after_refund(row) > repo.cap() and repo.has_daily_choice(trade_id)):
                         repo.upsert_daily_choice(trade_id, "no")
             if rule == "remove":
                 repo.remove_merchant_rule(row["platform"], row["merchant"])
@@ -236,15 +236,13 @@ class LedgerService:
     def link_receipt(self, receipt_id, expense_id):
         with self.session(immediate=True) as repo:
             receipt = repo.trade(receipt_id)
-            if not receipt or not can_split_receipt(receipt):
+            if not receipt or income_status(receipt) != "settled":
                 raise ValueError("请选择已到账的分摊回款。")
-            if income_status(receipt):
-                if repo.has_loan_repayment(receipt_id):
-                    raise ValueError("这笔转入已关联借款，请先解除还款关联。")
-                repo.set_income_choice(receipt_id, "split", None)
+            if repo.has_loan_repayment(receipt_id):
+                raise ValueError("这笔转入已关联借款，请先解除还款关联。")
+            repo.set_income_choice(receipt_id, "split", None)
             if expense_id is None:
                 repo.unlink_receipt(receipt_id)
-                classify(repo, "", "", apply=True)
                 return
             expense = repo.trade(expense_id)
             if not expense or payment_state(expense) != "支出":
@@ -255,11 +253,10 @@ class LedgerService:
             if used + receipt["cents"] > after_refund(expense):
                 raise ValueError("累计回款将超过这笔付款的金额，请核对原付款。")
             repo.link_receipt(receipt_id, expense_id)
-            classify(repo, "", "", apply=True)
 
     def receipt_options(self, receipt_id):
         rows = self.dashboard()["rows"]
-        target = next((r for r in rows if r["id"] == receipt_id and can_split_receipt(r)), None)
+        target = next((r for r in rows if r["id"] == receipt_id and r["income_status"] == "settled"), None)
         if not target:
             raise ValueError("找不到可用于分摊的已到账回款。")
         candidates = [r for r in rows if r["editable"]]

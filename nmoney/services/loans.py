@@ -3,15 +3,15 @@
 from .rules import evaluate, income_status
 
 
-def loan_accounts(repo, cap, aa_receipts):
+def loan_accounts(repo, cap):
     settled = repo.settled_loans()
     accounts = {}
     for tx in repo.trades("", "", "", loans_only=True):
-        row = evaluate(tx, cap, aa_receipts.get(tx["id"], ()))
-        if row["category"] != "借出" or row["personal"] is None:
+        row = evaluate(tx, cap)
+        if row["category"] != "借出" or row["paid_cents"] is None:
             continue
         accounts[row["id"]] = dict(id=row["id"], merchant=row["merchant"], time=row["time"],
-                                   principal=row["personal"], repaid=0, outstanding=row["personal"],
+                                   principal=row["paid_cents"], repaid=0, outstanding=row["paid_cents"],
                                    closed=row["id"] in settled, daily_loss=0, repayments=[])
     for row in repo.loan_repayments():
         loan = accounts.get(row["loan_id"])

@@ -83,34 +83,28 @@ def guess_category(tx):
 
 
 def income_status(row):
-    """退款、群收款、提现和理财已有各自口径。未完成的交易只供查看。"""
-    if payment_state(row) != "收入" or row["source_category"] == "群收款":
+    """只将已到账的收入计入额度，平台退款、提现及理财沿用各自口径。"""
+    if payment_state(row) != "收入":
         return None
     status = row["status"]
     if any(word in status for word in ("关闭", "撤销", "失败", "退还", "退回", "退款")):
         return None
     if "等待" in status or status.startswith("待"):
         return "waiting"
-    if any(word in status for word in ("已存入", "已到账", "收款成功", "交易成功", "已收钱", "已收款", "交易完成")):
+    if any(word in status for word in ("已存入", "已到账", "收款成功", "交易成功", "转账成功", "支付成功", "已收钱", "已收款", "已领取", "已收齐", "交易完成")):
         return "settled"
     return "waiting"
 
 
 def is_group_receipt(tx):
-    return (tx["source_category"] == "群收款" and payment_state(tx) == "收入"
-            and not any(word in tx["status"] for word in ("待收", "等待", "失败", "退还", "退回", "撤销", "关闭")))
-
-
-def can_split_receipt(row):
-    """普通转入和红包只有明确关联原付款后才抵扣。"""
-    return is_group_receipt(row) or income_status(row) == "settled"
+    return tx["source_category"] == "群收款" and income_status(tx) == "settled"
 
 
 def receipts_by_expense(links):
     """AA 分摊以有效到账为准，月份和平台不限制被抵扣的原单。"""
     by_expense = defaultdict(list)
     for row in links:
-        if can_split_receipt(row):
+        if income_status(row) == "settled":
             by_expense[row["expense_id"]].append(dict(row))
     return by_expense
 
@@ -156,18 +150,20 @@ def evaluate(tx, cap, receipts=()):
     if category == "未知" and not manual and not merchant and tx["initial_category"]:
         category = tx["initial_category"]
     received = sum(receipt["cents"] for receipt in receipts)
-    net = tx["cents"]
+    # 日常预算扣实际付给商户的钱。AA 入账单独计收入，关联只用于核对个人承担。
+    paid = tx["cents"]
+    net = paid
     refund = 0
     if state == "支出":
-        remaining = after_refund(tx)
-        refund = tx["cents"] - remaining
-        net = max(0, remaining - received)
+        paid = after_refund(tx)
+        refund = tx["cents"] - paid
+        net = max(0, paid - received)
     initial = tx["initial_daily"]
     manual_daily = tx["daily_choice"] or ("pending" if initial == "pending" else None)
     # 兼容历史的超限例外。用户后来逐笔改为非日常或待确认时，以新决定为准。
     if manual_daily is None and tx["include_over_cap"]:
         manual_daily = "yes"
-    over_cap = state == "支出" and net > cap
+    over_cap = state == "支出" and paid > cap
     if state != "支出":
         bucket, category = "非消费", state
     elif category == "医疗":
@@ -192,10 +188,10 @@ def evaluate(tx, cap, receipts=()):
         daily_choice = None
     personal = net
     if state == "退款待核对":
-        personal = None
+        paid = personal = None
         refund = None
     elif state == "已退款":
-        personal = 0
+        paid = personal = 0
         refund = tx["cents"]
     lock = None
     if outflow:
@@ -205,10 +201,10 @@ def evaluate(tx, cap, receipts=()):
             lock = category + "单列"
         if lock:
             daily_choice = "no"
-    return dict(tx, over_daily_cap=over_cap, daily_lock=lock, daily_cents=personal if daily_choice == "yes" else 0, daily_category=category,
+    return dict(tx, over_daily_cap=over_cap, daily_lock=lock, daily_cents=paid if daily_choice == "yes" else 0, daily_category=category,
                 manual_category=manual, merchant_category=merchant, category=category,
                 bucket=bucket, net=net, editable=state == "支出",
-                outflow=outflow, personal=personal if outflow else None,
+                outflow=outflow, paid_cents=paid if outflow else None, personal=personal if outflow else None,
                 payment=outflow and category not in ("投资理财", "内部划转"), refund_cents=refund,
                 manual_daily=manual_daily, daily_choice=daily_choice,
                 daily=outflow and daily_choice == "yes", group_receipt=is_group_receipt(tx),

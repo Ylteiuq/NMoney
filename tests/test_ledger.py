@@ -164,11 +164,11 @@ class LedgerTest(unittest.TestCase):
         for friend in ("A", "B", "A"):
             self.fetch("/api/aa", {"receipt_id": ids[friend], "expense_id": ids["meal"]})
         month = self.fetch("/api/ledger", query=november)
-        self.assertEqual(month["groups"]["已计入"], {"count": 1, "cents": 3732})
-        self.assertEqual(month["groups"]["日常生活"]["count"], 1)
+        self.assertEqual(month["groups"]["超上限"], {"count": 1, "cents": 3732})
+        self.assertEqual(month["groups"]["日常生活"]["count"], 0)
         self.fetch("/api/daily", {"ids": [ids["meal"]], "choice": "yes"})
         month = self.fetch("/api/ledger", query=november)
-        self.assertEqual(month["groups"]["日常生活"]["cents"], 3732)
+        self.assertEqual(month["groups"]["日常生活"]["cents"], 11200)
         self.assertEqual((month["known_spending"], month["deducted_receipts"]), (3732, 7468))
         self.assertEqual(month["payments"], dict(count=1, gross=11200, cents=3732, refunds=0, repaid=7468,
                                                  unpriced=0, unpriced_gross=0))
@@ -179,7 +179,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(candidates[0]["id"], ids["meal"])
         self.fetch("/api/aa", {"receipt_id": ids["B"], "expense_id": ids["other"]})
         self.fetch("/api/aa", {"receipt_id": ids["A"], "expense_id": None})
-        # 回款解除后个人实付重新超限，先前的手动日常决定仍然有效。
+        # 解除关联后，日常开支仍是退款后付款全额。
         after_unlink = self.fetch("/api/ledger", query=november)
         self.assertEqual(after_unlink["groups"]["日常生活"]["cents"], 11200)
         self.fetch("/api/daily", {"ids": [ids["meal"]], "choice": "no"})
@@ -340,32 +340,32 @@ class LedgerTest(unittest.TestCase):
         def budget():
             return self.fetch("/api/ledger", query=query)["budget"]
         report = budget()
-        self.assertEqual((report["total"], report["spent"], report["lent"]), (270000, 0, 47800))
-        self.assertEqual((report["remaining"], report["cash_left"], report["spending_left"]), (270000,159200,207000))
-        self.assertEqual(len(report["incomes"]),4)
-        self.assertEqual({r["order_id"] for r in report["incomes"]}, {"base","wages","sale","unknown"})
+        self.assertEqual((report["total"], report["spent"], report["lent"]), (292200, 0, 47800))
+        self.assertEqual((report["remaining"], report["cash_left"], report["spending_left"]), (292200,181400,229200))
+        self.assertEqual(len(report["incomes"]),5)
+        self.assertEqual({r["order_id"] for r in report["incomes"]}, {"base","wages","sale","unknown","aa"})
         manual = {"month":"2026-11", "id":"bank", "label":"银行卡劳务", "cents":70000}
         for _ in range(2):
             self.fetch("/api/budget/supplement", manual)
-        self.assertEqual((budget()["manual"],budget()["extra"]), (70000,0))
+        self.assertEqual((budget()["manual"],budget()["extra"]), (70000,22200))
         self.fetch("/api/budget/income", {"id":ids["wages"],"kind":"matched","supplement_id":"bank"})
-        self.fetch("/api/budget/income", {"id":ids["aa"],"kind":"extra"}, status="400 Bad Request")
+        self.fetch("/api/budget/income", {"id":ids["aa"],"kind":"extra"})
         self.fetch("/api/budget/income", {"id":ids["unknown"],"kind":"matched","supplement_id":"bank"}, status="400 Bad Request")
         self.fetch("/api/budget/lending", {"value":1})
-        self.assertEqual((budget()["remaining"],budget()["reconciliation_remaining"]), (270000,159200))
+        self.assertEqual((budget()["remaining"],budget()["reconciliation_remaining"]), (292200,181400))
         self.fetch("/api/budget/lending", {"value":0})
-        self.assertEqual((budget()["remaining"],budget()["reconciliation_remaining"]), (270000,207000))
+        self.assertEqual((budget()["remaining"],budget()["reconciliation_remaining"]), (292200,229200))
         self.fetch("/api/budget/base", {"month":"2026-11","cents":180000})
-        self.assertEqual(budget()["remaining"],250000)
+        self.assertEqual(budget()["remaining"],272200)
         self.fetch("/api/budget/supplement", dict(manual,cents=None))
-        self.assertEqual((budget()["extra"],budget()["manual"]), (70000,0))
+        self.assertEqual((budget()["extra"],budget()["manual"]), (92200,0))
         self.fetch("/api/budget/income", {"id":ids["sale"],"kind":"extra"})
-        self.assertEqual(budget()["remaining"],250000)
+        self.assertEqual(budget()["remaining"],272200)
         # 同一订单的较新快照确认收货，卖货款只在这时候进入可用额度。
         with database(self.path) as conn:
             updated = tx("sale", 8000, "收入", "收入", "买家", "闲鱼卖笔", "交易成功")
             import_statement(conn, Statement("支付宝", "2026-12-04", [updated]))
-        self.assertEqual(budget()["remaining"],258000)
+        self.assertEqual(budget()["remaining"],280200)
         self.assertEqual(self.fetch("/api/ledger", query={"budget_month":"2026-12"})["budget"]["remaining"],200000)
 
     def test_daily_budget_chart_and_details_follow_manual_overrides(self):
@@ -444,7 +444,7 @@ class LedgerTest(unittest.TestCase):
         for name in ("first","first","second"):
             link(name)
         dec = month("2026-12")["budget"]
-        self.assertEqual((dec["extra"],dec["returned"],dec["remaining"],dec["cash_left"]), (0,40000,200000,240000))
+        self.assertEqual((dec["extra"],dec["returned"],dec["remaining"],dec["cash_left"]), (20000,40000,220000,260000))
         self.assertEqual(dec["loans"][0]["outstanding"],7800)
         self.assertEqual(month("2026-11")["groups"]["日常生活"]["cents"],0)
         settle(True)
@@ -453,9 +453,9 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual((row["category"],row["personal"],row["daily_category"],row["daily_cents"]),
                          ("借出",47800,"借款结清差额",7800))
         self.assertEqual(nov["groups"]["日常生活"]["cents"],7800)
-        self.assertEqual((nov["budget"]["remaining"],nov["budget"]["cash_left"]), (192200,152200))
+        self.assertEqual((nov["budget"]["remaining"],nov["budget"]["cash_left"]), (212200,172200))
         self.assertEqual(nov["daily_categories"], [["借款结清差额", 7800]])
-        self.assertEqual(month("2026-12")["budget"]["remaining"],200000)
+        self.assertEqual(month("2026-12")["budget"]["remaining"],220000)
         self.fetch("/api/budget/income",{"id":ids["first"],"kind":"extra"},status="400 Bad Request")
         settle(False)
         self.assertEqual(month("2026-11")["groups"]["日常生活"]["cents"],0)
@@ -464,7 +464,7 @@ class LedgerTest(unittest.TestCase):
         settle(True)
         self.assertEqual(month("2026-11")["budget"]["loans"][0]["daily_loss"],0)
 
-    def test_medical_and_cap_use_personal_payment(self):
+    def test_medical_and_cap_use_payment_after_refund(self):
         def pay(order, amount, kind):
             return Transaction("支付宝",order,"2026-11-10 11:00:00","商家",kind,kind,"支出",amount,"交易成功")
         ids = self.add_trades(pay("doctor",132051,"医疗健康"),pay("low",10000,"餐饮美食"),pay("high",10100,"餐饮美食"),
@@ -478,7 +478,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(report()["groups"]["日常生活"], {"count": 2, "cents": 20100})
         self.fetch("/api/daily",{"ids":[ids["doctor"]],"choice":"yes"},status="400 Bad Request")
         self.fetch("/api/aa",{"receipt_id":ids["aa"],"expense_id":ids["high"]})
-        self.assertEqual(report()["groups"]["日常生活"]["cents"],19900)
+        self.assertEqual(report()["groups"]["日常生活"]["cents"],20100)
 
     def test_two_consistent_manual_preferences_and_conflict(self):
         def item(order, product="团购-美团-套餐", merchant="美团"):
@@ -500,7 +500,7 @@ class LedgerTest(unittest.TestCase):
         choice("d","yes")
         self.assertIsNone(rows()["c"]["daily_choice"])
 
-    def test_transfer_and_red_packet_offset_personal_payment_once(self):
+    def test_settled_income_independent_of_optional_aa_links(self):
         def tx(order, amount, kind, direction, status, date="2026-12-01"):
             return Transaction("微信", order, date + " 12:00:00", "测试商户", "火锅", kind, direction, amount, status)
         ids = self.add_trades(tx("meal", 8900, "商户消费", "支出", "已退款(¥50.00)", "2026-11-30"),
@@ -515,32 +515,52 @@ class LedgerTest(unittest.TestCase):
             self.fetch("/api/budget/income", {"id":ids[order], "kind":kind})
         def budget(month="2026-12"):
             return self.fetch("/api/ledger", query={"budget_month":month})["budget"]
-        income("packet", "extra")
-        self.assertEqual(budget()["extra"], 900)
+        # 普通转账和红包到账即计入，无需先标记 AA 或匹配原单。
+        self.assertEqual((budget()["extra"], budget()["spent"], budget()["remaining"]), (3500, 1800, 201700))
         for _ in range(2):
             link("share", "meal")
             link("packet", "tea")
-        self.assertEqual((budget()["extra"], budget()["spent"], budget()["remaining"]), (0, 900, 199100))
-        # 原支出和回款即使分属两个月，状态反转也必须恢复原单实付。
+        self.assertEqual((budget()["extra"], budget()["spent"], budget()["remaining"]), (3500, 1800, 201700))
+        # 回款撤销只影响到账月份的预算；原付款的个人承担额单独用于对账。
         cancelled = tx("share", 2600, "转账", "收入", "已撤销")
         with database(self.path) as conn:
             import_statement(conn, Statement("微信", "2026-12-04 00:00:00", [cancelled]))
-        self.assertEqual(budget("2026-11")["spent"], 3900)
+        self.assertEqual((budget("2026-11")["spent"], budget()["extra"]), (3900, 900))
         with database(self.path) as conn:
             import_statement(conn, Statement("微信", "2026-12-05 00:00:00",
                                              [tx("share", 2600, "转账", "收入", "已存入零钱")]))
-        self.assertEqual(budget("2026-11")["spent"], 1300)
+        self.assertEqual(budget("2026-11")["spent"], 3900)
         self.assertIn(ids["meal"], [r["id"] for r in self.fetch("/api/aa-options", query={"receipt_id":ids["share"]})])
         for invalid in ("waiting", "refund"):
             link(invalid, "meal", "400 Bad Request")
         link("share", "tea", "400 Bad Request")
-        self.assertEqual(budget("2026-11")["spent"], 1300)
+        self.assertEqual(budget("2026-11")["spent"], 3900)
         income("share", "extra")
-        self.assertEqual((budget("2026-11")["spent"], budget()["extra"]), (3900, 2600))
+        self.assertEqual((budget("2026-11")["spent"], budget()["extra"]), (3900, 3500))
         income("share", "ignore")
         link("packet", None)
-        self.assertEqual((budget()["extra"], budget()["spent"]), (0, 1800))
+        self.assertEqual((budget()["extra"], budget()["spent"]), (900, 1800))
         self.assertEqual(next(r["kind"] for r in budget()["incomes"] if r["id"] == ids["packet"]), "split")
+
+    def test_red_packet_is_income_when_received_and_manual_choice_survives_reimport(self):
+        def packet(status):
+            return Transaction("微信", "gift", "2026-12-07 12:00:00", "朋友", "/", "微信红包", "收入", 880, status)
+        with database(self.path) as conn:
+            import_statement(conn, Statement("微信", "2026-12-07 13:00:00", [packet("待领取")]))
+        def report():
+            return self.fetch("/api/ledger", query={"budget_month":"2026-12"})
+        data = report()
+        self.assertEqual(data["budget"]["extra"], 0)
+        ident = data["rows"][0]["id"]
+        with database(self.path) as conn:
+            import_statement(conn, Statement("微信", "2026-12-08 08:00:00", [packet("已领取")]))
+        self.assertEqual(report()["budget"]["remaining"], 200880)
+        self.fetch("/api/budget/income", {"id":ident, "kind":"ignore"})
+        with database(self.path) as conn:
+            import_statement(conn, Statement("微信", "2026-12-09 08:00:00", [packet("已存入零钱")]))
+        self.assertEqual(report()["budget"]["remaining"], 200000)
+        self.fetch("/api/budget/income", {"id":ident, "kind":"auto"})
+        self.assertEqual(report()["budget"]["remaining"], 200880)
 
     def test_daily_model_learns_across_prices_and_months_from_manual_feedback(self):
         def buy(key, cents, day):

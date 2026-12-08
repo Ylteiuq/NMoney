@@ -136,7 +136,7 @@
           <button type="button" role="tab" id="tab-loans" aria-controls="pane-loans" aria-selected="false" tabindex="-1">借款与对账</button>
         </div>
         <section id="pane-income" role="tabpanel" aria-labelledby="tab-income">
-          <div class="amount-block"><span>本月收入</span><strong id="sheet-income"></strong></div>
+          <div class="amount-block"><span>本月收入</span><strong id="sheet-income"></strong><small id="income-breakdown"></small></div>
           <section class="sheet-section"><h3>基础生活费</h3>
             <form id="base-form" class="budget-form"><label>本月额度（元）<input id="base-amount" type="number" min="0" step=".01" required></label><button class="quiet">保存生活费</button></form>
           </section>
@@ -200,7 +200,7 @@
   </form></dialog>
   <dialog id="aa-editor"><form id="aa-form"><div class="dialog-heading"><div><h2>关联 AA 回款</h2></div><button type="button" id="aa-dialog-close" class="icon-button" aria-label="关闭关联窗口"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div><p id="aa-label"></p>
     <label>对应的原付款<select id="aa-target"></select></label>
-    <small>关联后从原付款中抵扣，可跨月、跨平台。暂不关联的分摊回款不计入收入。</small>
+    <small>回款按到账月份计入收入。可关联原付款，查看分摊后自己承担的金额。</small>
     <p id="aa-error" class="error" role="alert"></p>
     <div class="actions"><button id="aa-close" class="quiet" type="button">取消</button><button class="action">保存关联</button></div>
   </form></dialog>

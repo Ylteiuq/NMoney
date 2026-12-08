@@ -16,6 +16,6 @@
 1. 用户在页面选中朋友的回款和自己垫付的原单。`router.py` 将 `POST /api/aa` 交给 `LedgerController.link_receipt`。
 2. 控制器从 JSON 提取两笔流水的本地 ID。`LedgerService.link_receipt` 打开写事务，检查这笔钱已经到账，累计抵扣也没有超过原付款扣除已知退款后的金额。
 3. `LedgerRepository.link_receipt` 把两个 ID 写入 `aa_links`。事务成功提交后，控制器返回 `{"ok": true}`。如果核对失败，事务回滚，API 中间件将错误转成响应。
-4. 下次读概览时，服务先查所有日期的回款，再按原付款的日期和平台筛选。即使下个月才收到钱，个人实付也会更新在原付款那个月。
+4. 下次读概览时，服务先查所有日期的回款，再按原付款的日期和平台筛选。个人承担额随关联更新。预算分别在付款月份记退款后日常支出，在到账月份记收入。
 
 [trial.py](trial.py) 是初分命令行入口。[ledger.py](ledger.py) 保留供已有脚本传入 SQLite 连接的接口，事务由连接持有者管理。[statements.py](statements.py) 保留原有的账单对象和解析函数导入路径。

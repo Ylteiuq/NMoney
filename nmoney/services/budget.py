@@ -13,6 +13,8 @@ def validate_month(month):
 
 
 def default_income_kind(row, supplements):
+    if row["source_category"] == "群收款":
+        return "split"
     description = " ".join(row[k] for k in ("merchant", "product", "source_category"))
     if "生活费" in description:
         return "base"
@@ -20,8 +22,7 @@ def default_income_kind(row, supplements):
         # 同金额的银行卡补记可能就是这笔转入，交由用户核对，避免双计。
         if any(s["cents"] == row["cents"] and s["trade_id"] is None for s in supplements):
             return "pending"
-        return "extra"
-    return "pending"
+    return "extra"
 
 
 def budget_report(repo, month, month_data, loans):
@@ -35,17 +36,17 @@ def budget_report(repo, month, month_data, loans):
     for row in month_data["rows"]:
         if row["payment"]:
             if row["category"] == "医疗":
-                medical += row["personal"] or 0
-            elif row["personal"] is not None:
-                payments += row["personal"]
+                medical += row["paid_cents"] or 0
+            elif row["paid_cents"] is not None:
+                payments += row["paid_cents"]
                 if row["category"] == "借出":
-                    lent += row["personal"]
+                    lent += row["paid_cents"]
                     loan_loss += row["daily_cents"] or 0
         status = row["income_status"]
         if not status:
             continue
         kind = row["income_kind"]
-        if status == "settled" and kind == "extra":
+        if status == "settled" and kind in ("extra", "split"):
             extra += row["cents"]
         if status == "settled" and kind == "repayment":
             # 旧账本可能只有“还款”标记，没有本金关联，继续沿用其原到账金额。
