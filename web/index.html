@@ -33,7 +33,6 @@
       <nav aria-label="账本导航">
         <button data-page="overview" aria-current="page"><span>收支概览</span></button>
         <button data-page="details"><span>交易明细</span></button>
-        <button data-page="clusters"><span>相似支出</span></button>
         <button data-page="imports"><svg class="icon" aria-hidden="true"><use href="#icon-upload"/></svg><span>导入账单</span></button>
       </nav>
     </div>
@@ -83,7 +82,8 @@
         </section>
         <section class="panel"><div class="panel-heading"><h2>最近交易</h2><a id="recent-all" href="#details">全部明细 ›</a></div><div id="recent-list"></div></section>
         <section class="panel trend-panel" aria-labelledby="trend-title">
-          <header class="panel-heading"><div><h2 id="trend-title">近 30 天日常开支</h2><p class="hint" id="trend-range"></p></div>
+          <header class="panel-heading"><div><h2 id="trend-title">近 30 天日常净支出</h2><p class="hint" id="trend-range"></p></div>
+            <label class="trend-mode"><span class="sr-only">趋势统计口径</span><select id="trend-mode"><option value="dailyNet">净支出（扣已关联 AA）</option><option value="daily">日常开支（退款后）</option></select></label>
             <div class="trend-total"><small>期间合计</small><strong id="trend-total">—</strong></div></header>
           <div id="trend-plot"></div>
         </section>
@@ -97,7 +97,7 @@
       <div class="panel details-panel">
         <div class="detail-filters">
           <label class="search"><span>关键词搜索</span><span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="search" type="search" placeholder="搜索商户、商品、金额或备注"></span></label>
-          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><option>账单转入</option><optgroup label="支出与日常"><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option><option value="已确认日常">日常开支</option><option value="已确认非日常">非日常开支</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>非消费</option></optgroup></select></label>
+          <label id="bucket-field">筛选流水<select id="bucket"><option value="">全部交易</option><option>账单转入</option><optgroup label="支出与日常"><option>日常净支出</option><option value="已确认日常">日常开支</option><option value="已确认非日常">非日常开支</option><option>实际支付</option><option value="全部支出">原付流水（含理财）</option><option>日常待确认</option></optgroup><optgroup label="用途统计"><option>待分类</option><option>已计入</option><option>超上限</option><option>非消费</option></optgroup></select></label>
           <label>排序<select id="detail-sort"><option value="recent">时间从新到旧</option><option value="oldest">时间从旧到新</option><option value="highest">金额从高到低</option><option value="lowest">金额从低到高</option></select></label>
         </div>
         <p id="row-count" class="table-meta" aria-live="polite"></p>
@@ -110,12 +110,6 @@
         <div class="table-scroll"><table><thead><tr><th>商户</th><th class="money">笔数</th><th id="merchant-amount" class="money">个人实付</th></tr></thead><tbody id="merchant-list"></tbody></table></div>
       </details>
       <button id="clear-merchant" class="quiet" hidden></button>
-    </section>
-
-    <section id="clusters" hidden>
-      <div class="section-intro"><div><h2>按相似度分组</h2></div><span id="cluster-count" class="hint"></span></div>
-      <label class="cluster-filter"><input type="checkbox" id="review-only" checked>只看日常归属待确认</label>
-      <div id="cluster-list"></div>
     </section>
 
     <section id="imports" hidden>

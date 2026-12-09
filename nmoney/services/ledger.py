@@ -6,7 +6,6 @@ from datetime import datetime
 
 from .budget import budget_report, default_income_kind, validate_month
 from .classification import classify
-from .clustering import clustered_rows
 from .loans import loan_accounts
 
 from .rules import (
@@ -69,7 +68,6 @@ class LedgerService:
             data["supports_transfer_splits"] = True
             data["settled_income_budget"] = True
             data["daily_amount_rule"] = True
-            data["clusters"] = [[r["id"] for r in group] for group in clustered_rows(data["rows"])]
             return data
 
     def set_allowance(self, month, cents):

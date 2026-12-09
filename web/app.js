@@ -8,7 +8,8 @@ const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[c]);
 const state = { ledger: null, page: "overview", editId: null, listPage: 1, request: 0, drill: null,
-  receiptId: null, category: "", merchant: null, tradeId: null, tradeBasis: "net", fund: null, trendLedger: null };
+  receiptId: null, category: "", merchant: null, tradeId: null, tradeBasis: "net", fund: null, trendLedger: null, trend: null };
+const dailyLabels = {dailyNet: "日常净支出", daily: "日常开支"};
 const pageSize = 40;
 // 同一笔支出可能同时出现在概览、明细和侧栏中。
 const savingDaily = new Map();
@@ -96,7 +97,6 @@ function navigate(page) {
     }
   }
   $("filters").hidden = page === "imports";
-  $("cap-control").hidden = page === "clusters";
   $("cap-control").open = false;
   notice("");
 }
@@ -151,14 +151,12 @@ function applyRoute() {
     $("title").textContent = state.category + "明细";
   } else {
     const detail = hash === "details" || params.get("page") === "details" || params.has("bucket") || params.has("q");
-    const page = hash === "clusters" || params.get("page") === "clusters" ? "clusters" : "overview";
-    navigate(detail ? "details" : hash === "imports" ? "imports" : page);
+    navigate(detail ? "details" : hash === "imports" ? "imports" : "overview");
   }
   const changedRange = rangeIds.some((id, i) => $(id).value !== previousRange[i]);
   if (!state.ledger || changedRange) return refresh();
   if (state.page === "overview") void loadSpendingTrend();
   renderDetails();
-  if (state.page === "clusters") renderClusters();
 }
 
 function periodQuery() {
@@ -212,41 +210,10 @@ async function refresh() {
   renderOverview(data);
   if (state.page === "overview") void loadSpendingTrend();
   renderDetails();
-  if (state.page === "clusters") renderClusters();
   if ($("trade-sheet").open) renderTradeDetails();
   if ($("overview-sheet").open && !$("fund-orders").hidden) renderFundOrders();
   // 先显示 SQLite 已返回的账本。只有旧浏览器留有暂存标记时才核对数据库路径。
   void migrateStoredChoices();
-}
-
-function renderClusters() {
-  const byId = new Map(state.ledger.rows.map(row => [row.id, row]));
-  const groups = state.ledger.clusters.map(ids => ids.map(id => byId.get(id)));
-  const onlyPending = $("review-only").checked;
-  state.clusters = groups.filter(rows => rows.length > 1)
-    .map(rows => ({key: String(rows[0].id), rows: onlyPending ? rows.filter(r => !r.daily_choice) : rows}))
-    .filter(group => group.rows.length);
-  const singleRows = groups.filter(rows => rows.length === 1).flat().filter(r => !onlyPending || !r.daily_choice);
-  const singles = singleRows.length;
-  $("cluster-count").textContent = state.clusters.length + " 组相似支出 · " + singles + " 笔单列";
-  const list = $("cluster-list");
-  const opened = new Set([...list.querySelectorAll("details.cluster[open]")].map(el => el.dataset.cluster));
-  const renderGroup = ({key, rows}, idx) => {
-    const names = [...new Set(rows.map(merchantLabel))];
-    const pending = rows.filter(r => !r.daily_choice).length;
-    const title = idx === -1 ? "未找到相似项" : names.slice(0, 2).join("、") + (names.length > 2 ? "等" : "");
-    const total = rows.reduce((sum, r) => sum + r.cents, 0);
-    const items = sortedRows(rows, "recent").map(r => tradeRow(r, {basis: "gross"})).join("");
-    return `<details class="panel cluster" data-cluster="${key}" ${opened.has(key) ? "open" : ""}>
-      <summary><strong>${escapeHTML(title)}</strong><span>${rows.length} 笔 · 原付 ${money(total)} · ${pending} 笔待确认</span></summary>
-      ${idx >= 0 && pending ? `<div class="cluster-actions"><button class="quiet" data-group="${idx}" data-choice="yes">将待确认的 ${pending} 笔计入日常</button>
-      <button class="quiet" data-group="${idx}" data-choice="no">将这 ${pending} 笔标为非日常</button></div>` : ""}
-      <div class="bill-list">${items}</div>
-    </details>`;
-  };
-  list.innerHTML = state.clusters.map(renderGroup).join("") + (singles ? renderGroup({key: "singles", rows: singleRows}, -1) : "");
-  if (groups.length && !state.clusters.length && !singles) list.innerHTML = '<p class="hint">这个范围的支出都已有日常归属。</p>';
-  if (!groups.length) list.innerHTML = '<div class="panel empty-state"><svg class="icon" aria-hidden="true"><use href="#icon-clusters"/></svg><strong>当前范围没有支出流水</strong><p>选择其他时间范围，或先导入一份账单。</p></div>';
 }
 
 const incomeLabels = {extra: "计入收入", base: "已含生活费", ignore: "不计收入", pending: "待核对", repayment: "归还借款", matched: "已匹配补记", split: "AA 分摊"};
@@ -439,11 +406,14 @@ function spendingByDay(rows) {
   const days = new Map();
   for (const row of rows) {
     const day = row.time.slice(0, 10);
-    if (!days.has(day)) days.set(day, {cents: 0, unpriced: 0});
+    if (!days.has(day)) days.set(day, {daily: 0, dailyNet: 0, unpriced: 0});
     if (!row.daily) continue;
     const total = days.get(day);
     if (row.daily_cents == null) total.unpriced++;
-    else total.cents += row.daily_cents;
+    else {
+      total.daily += row.daily_cents;
+      total.dailyNet += tradeAmount(row, "dailyNet");
+    }
   }
   return days;
 }
@@ -458,6 +428,7 @@ async function loadSpendingTrend() {
   const ledger = state.ledger;
   if (state.trendLedger === ledger) return;
   state.trendLedger = ledger;
+  state.trend = null;
   const query = periodQuery();
   const now = new Date();
   const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
@@ -477,7 +448,8 @@ async function loadSpendingTrend() {
       if (ledger !== state.ledger) return;
       rows = earlier.rows.concat(rows);
     }
-    renderSpendingTrend(spendingByDay(rows), start, platform);
+    state.trend = {totals: spendingByDay(rows), start, platform};
+    renderSpendingTrend();
   } catch (error) {
     if (ledger !== state.ledger) return;
     state.trendLedger = null;
@@ -485,12 +457,16 @@ async function loadSpendingTrend() {
   }
 }
 
-function renderSpendingTrend(totals, start, platform) {
+function renderSpendingTrend() {
+  const basis = $("trend-mode").value;
+  $("trend-title").textContent = "近 30 天" + dailyLabels[basis];
+  if (!state.trend) return;
+  const {totals, start, platform} = state.trend;
   const days = Array.from({length: 30}, (_, i) => {
     const date = shiftDay(start, i);
     return {date, total: totals.get(date)};
   });
-  const cents = days.map(day => day.total?.cents ?? 0);
+  const cents = days.map(day => day.total?.[basis] ?? 0);
   const peak = Math.max(...cents);
   // 纵轴用整齐的 1、2、5 倍刻度，最小精度为一分。
   const unit = 10 ** Math.floor(Math.log10(Math.max(1, peak / 2)));
@@ -498,7 +474,8 @@ function renderSpendingTrend(totals, start, platform) {
   $("trend-total").textContent = money(cents.reduce((sum, value) => sum + value, 0));
   const axis = [2 * step, step, 0].map(value => `<span>${(value / 100).toLocaleString("zh-CN")}</span>`).join("");
   const bars = days.map(({date, total}, i) => {
-    const params = new URLSearchParams({period: "custom", start: date, end: date, platform, bucket: "已确认日常"});
+    const params = new URLSearchParams({period: "custom", start: date, end: date, platform,
+      bucket: basis === "dailyNet" ? "日常净支出" : "已确认日常"});
     const note = !total ? " · 无流水" : total.unpriced ? " · 退款待核" : "";
     const label = date.slice(5) + " · " + money(cents[i]) + note;
     return `<a href="#${params}" aria-label="${label}，查看当日明细" data-tip="${label}"${total ? "" : ' class="no-records"'}><i style="height:${cents[i] / (2 * step) * 100}%"></i></a>`;
@@ -636,6 +613,8 @@ function renderDrill(selectedCategory = $("drill-category").value) {
 }
 
 function tradeAmount(row, basis) {
+  // 普通日常付款取后端已扣退款和 AA 的个人承担额。借款结清只计核定的差额。
+  if (basis === "dailyNet") return row.loan ? row.daily_cents : row.personal;
   if (basis === "daily") return row.daily_cents;
   if (basis === "paid") return row.paid_cents;
   if (basis === "gross") return row.cents;
@@ -688,8 +667,8 @@ function renderTradeDetails() {
   }
   edit += dailySelect(row) || incomeQuickSelect(row);
   const shown = displayedAmount(row, state.tradeBasis);
-  const basisLabel = state.tradeBasis === "gross" ? "账单原额" : state.tradeBasis === "daily" ? "计入日常" : state.tradeBasis === "paid" ? "退款后付款" :
-    row.outflow ? "个人实付" : row.direction === "收入" ? (row.income_status === "waiting" ? "待到账金额" : "收入金额") : "流水金额";
+  const basisLabel = dailyLabels[state.tradeBasis] || (state.tradeBasis === "gross" ? "账单原额" : state.tradeBasis === "paid" ? "退款后付款" :
+    row.outflow ? "个人实付" : row.direction === "收入" ? (row.income_status === "waiting" ? "待到账金额" : "收入金额") : "流水金额");
   const body = $("trade-content");
   const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset : null;
   const facts = entries => `<dl class="sheet-facts">${entries.map(([label,value]) =>
@@ -769,10 +748,10 @@ function renderDetails() {
   if (!state.ledger) return;
   const bucket = $("bucket").value;
   const matchesSearch = transactionSearch($("search").value);
-  const dailyFilters = {"日常待确认": null, "已确认日常": "yes", "已确认非日常": "no"};
+  const dailyFilters = {"日常待确认": null, "已确认日常": "yes", "日常净支出": "yes", "已确认非日常": "no"};
   const gross = bucket === "全部支出" || bucket === "日常待确认";
-  const dailyView = bucket === "已确认日常";
-  const basis = dailyView ? "daily" : bucket === "已确认非日常" ? "paid" : gross ? "gross" : "net";
+  const dailyView = bucket === "已确认日常" || bucket === "日常净支出";
+  const basis = bucket === "日常净支出" ? "dailyNet" : dailyView ? "daily" : bucket === "已确认非日常" ? "paid" : gross ? "gross" : "net";
   const amount = row => tradeAmount(row, basis) ?? 0;
   const matchesBucket = row => {
     if (bucket === "账单转入") return row.income_status || row.group_receipt;
@@ -785,7 +764,7 @@ function renderDetails() {
   const matching = state.ledger.rows.filter((row) => matchesBucket(row) &&
     (!state.category || (dailyView ? row.daily_category || row.category : row.category) === state.category) && matchesSearch(row));
   if (state.category) {
-    $("merchant-amount").textContent = dailyView ? "日常开支" : "个人实付";
+    $("merchant-amount").textContent = dailyLabels[basis] || "个人实付";
     renderMerchants(matching, amount);
   }
   const rows = state.merchant === null ? matching : matching.filter(row => merchantLabel(row) === state.merchant);
@@ -797,22 +776,23 @@ function renderDetails() {
   const sort = $("detail-sort").value;
   const byDate = sort === "recent" || sort === "oldest";
   const dayTotals = byDate ? spendingByDay(rows) : null;
-  const subtotalLabel = bucket || state.category || $("search").value.trim() ? "筛选内日常" : "日常合计";
+  const subtotalBasis = dailyView ? basis : $("trend-mode").value;
+  const subtotalLabel = (bucket || state.category || $("search").value.trim() ? "筛选内" : "") + dailyLabels[subtotalBasis];
   let previousDay = "";
   $("trades").innerHTML = sortedRows(rows, sort, amount).slice(offset, offset + pageSize).map(row => {
     const day = row.time.slice(0, 10);
     let heading = "";
     if (byDate && day !== previousDay) {
-      const {cents, unpriced} = dayTotals.get(day);
-      heading = `<h3 class="bill-date"><span class="day-line"><time>${escapeHTML(day)}</time><span>${subtotalLabel} <b>${money(cents)}</b>${unpriced ? " · 退款待核" : ""}</span></span></h3>`;
+      const total = dayTotals.get(day);
+      heading = `<h3 class="bill-date"><span class="day-line"><time>${escapeHTML(day)}</time><span>${subtotalLabel} <b>${money(total[subtotalBasis])}</b>${total.unpriced ? " · 退款待核" : ""}</span></span></h3>`;
     }
     previousDay = day;
     return heading + tradeRow(row, {basis, columns: true});
   }).join("") || '<p class="hint">没有符合条件的交易。</p>';
-  $("row-count").textContent = rows.length + " 笔交易" + (gross || state.category || bucket === "已确认日常" || bucket === "已确认非日常" || bucket === "实际支付" ?
-    (gross ? " · 原付合计 " : dailyView ? " · 日常开支合计 " : basis === "paid" ? " · 退款后付款合计 " : " · 已知实付合计 ") + money(rows.reduce((sum, row) => sum + amount(row), 0)) : "");
-  if (bucket === "实际支付") {
-    const unpriced = rows.filter(row => row.personal === null).length;
+  $("row-count").textContent = rows.length + " 笔交易" + (gross || state.category || dailyView || bucket === "已确认非日常" || bucket === "实际支付" ?
+    (gross ? " · 原付合计 " : dailyView ? " · " + dailyLabels[basis] + "合计 " : basis === "paid" ? " · 退款后付款合计 " : " · 已知实付合计 ") + money(rows.reduce((sum, row) => sum + amount(row), 0)) : "");
+  if (bucket === "实际支付" || dailyView) {
+    const unpriced = rows.filter(row => tradeAmount(row, basis) === null).length;
     if (unpriced) $("row-count").textContent += " · " + unpriced + " 笔退款待核对，暂未计入";
   }
   $("pager").hidden = pages <= 1;
@@ -941,13 +921,17 @@ function on(id, event, action) {
 }
 
 function bindLedger() {
+  on("trend-mode", "change", () => {
+    renderSpendingTrend();
+    renderDetails();
+  });
   on("trend-plot", "click", event => {
     if (event.target.closest("a") && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       history.replaceState(null, "", rangedHref(new URLSearchParams({page: "overview"})));
     }
   });
   for (const tab of document.querySelectorAll("nav button")) tab.onclick = () => {
-    location.hash = tab.dataset.page === "clusters" ? rangedHref(new URLSearchParams({page: "clusters"})) : tab.dataset.page;
+    location.hash = tab.dataset.page;
   };
   window.addEventListener("hashchange", () => {
     for (const dialog of [...document.querySelectorAll("dialog[open]")].reverse()) dialog.close();
@@ -960,7 +944,6 @@ function bindLedger() {
       notice("");
       state.listPage = 1;
       saveDetailFilters();
-      if (state.page === "clusters") history.replaceState(null, "", rangedHref(new URLSearchParams({page: "clusters"})));
       return refresh();
     });
   }
@@ -1034,7 +1017,6 @@ function bindLedger() {
     $("cap-control").open = false;
     notice("已保存上限，合计已重新计算。");
   });
-  on("review-only", "change", renderClusters);
   const legend = $("categories");
   const focusedCategory = () => legend.querySelector(".category-row:focus");
   legend.addEventListener("pointerover", event => {
@@ -1108,20 +1090,7 @@ function bindLedger() {
   });
   on("previous", "click", () => { state.listPage--; renderDetails(); });
   on("next", "click", () => { state.listPage++; renderDetails(); });
-  for (const id of ["trades", "trade-content", "fund-list", "drill-trades", "aa-list", "cluster-list", "recent-list"]) on(id, "click", rowAction);
-  on("cluster-list", "click", async event => {
-    const button = event.target.closest("[data-group]");
-    if (!button) return;
-    const {rows} = state.clusters[Number(button.dataset.group)];
-    const ids = rows.filter(r => !r.daily_choice).map(r => r.id);
-    const buttons = button.parentElement.querySelectorAll("button");
-    buttons.forEach(b => b.disabled = true);
-    try {
-      const result = await post("/api/daily", {ids, choice: button.dataset.choice, pending_only: true});
-      await refresh();
-      notice("已更新 " + result.changed + " 笔支出的日常归属。");
-    } finally { buttons.forEach(b => b.disabled = false); }
-  });
+  for (const id of ["trades", "trade-content", "fund-list", "drill-trades", "aa-list", "recent-list"]) on(id, "click", rowAction);
   document.addEventListener("change", async event => {
     const select = event.target.closest("[data-daily]");
     if (!select) return;

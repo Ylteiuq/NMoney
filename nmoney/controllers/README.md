@@ -5,7 +5,7 @@
 | 方法与路径 | 输入 | 成功响应 |
 | --- | --- | --- |
 | `GET /api/ping` | 无 | `app` 和当前账本的 `database` 路径 |
-| `GET /api/ledger` | 可选查询参数 `start`、`end`（含首尾日期）、`platform` | `rows` 流水、`cap` 上限、`choices` 用途选项、可选月份及各项汇总，`clusters` 为当前筛选范围的支出 ID 分组。指定 `budget_month=YYYY-MM` 同时返回不受平台筛选影响的整月 `budget` |
+| `GET /api/ledger` | 可选查询参数 `start`、`end`（含首尾日期）、`platform` | `rows` 流水、`cap` 上限、`choices` 用途选项、可选月份及各项汇总。指定 `budget_month=YYYY-MM` 同时返回不受平台筛选影响的整月 `budget` |
 | `GET /api/aa-options` | 查询参数 `receipt_id` | 可关联付款的数组，按与回款的时间差排序 |
 | `POST /api/import` | 查询参数 `filename`，请求正文直接放 XLSX 或 CSV 的原始字节 | `platform`、`added` 新增笔数、`changed` 更新笔数、`skipped` 跳过笔数 |
 | `POST /api/annotate` | `id`、`category`、`note`、`rule`（`keep`、`set`、`remove`），可选 `include_over_cap` | `{"ok": true}` |

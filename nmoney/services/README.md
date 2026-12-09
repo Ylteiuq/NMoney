@@ -3,7 +3,7 @@
 | 文件 | 负责的问题 |
 | --- | --- |
 | [budget.py](budget.py) | 确认收入到账状态，汇总生活费、补记和平台收入，减去整月日常开支得到预算余额，另算借款对账余额。 |
-| [clustering.py](clustering.py) | 计算文本和金额的相似度，供初分、HTTP 账本查询及命令行共用。 |
+| [clustering.py](clustering.py) | 计算文本和金额的相似度，供导入时的用途推断和命令行试分使用。 |
 | [loans.py](loans.py) | 将到账还款匹配到借出本金，按有效流水核算待还余额和结清差额。 |
 | [ledger.py](ledger.py) | 导入时按平台和订单号去重、比较快照时间。处理分类、日常选择、单笔上限、群收款抵扣，以及组织概览查询。 |
 | [rules.py](rules.py) | 用 `payment_state` 识别资金性质，用 `evaluate` 算出单笔实付、用途及归属，再用 `summarize` 按分类和月份汇总。 |
