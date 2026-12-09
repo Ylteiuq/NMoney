@@ -82,9 +82,14 @@
           <div class="category-layout"><div id="category-ring" class="ring" aria-hidden="true"><div><small id="ring-label">日常开支</small><strong id="ring-total"></strong></div></div><div id="categories"></div></div>
         </section>
         <section class="panel"><div class="panel-heading"><h2>最近交易</h2><a id="recent-all" href="#details">全部明细 ›</a></div><div id="recent-list"></div></section>
+        <section class="panel trend-panel" aria-labelledby="trend-title">
+          <header class="panel-heading"><div><h2 id="trend-title">近 30 天日常开支</h2><p class="hint" id="trend-range"></p></div>
+            <div class="trend-total"><small>期间合计</small><strong id="trend-total">—</strong></div></header>
+          <div id="trend-plot"></div>
+        </section>
         <section class="panel month-panel"><div class="panel-heading"><h2>按月统计</h2></div><div id="months"></div></section>
         <section class="panel"><div class="panel-heading"><h2>理财买入</h2><strong class="money" id="invested"></strong></div><div id="funds"></div></section>
-        <section class="panel aa-panel"><div class="panel-heading"><h2>AA 分摊</h2><span class="hint" id="aa-count"></span></div><div id="aa-list"></div></section>
+        <details class="panel aa-panel"><summary>AA 分摊<span class="hint" id="aa-count"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><div id="aa-list"></div></details>
       </div>
     </section>
 

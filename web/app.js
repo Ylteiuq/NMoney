@@ -1,4 +1,4 @@
-// 页面只负责交互和展示。统计数字统一由 Python 根据 SQLite 账本计算。
+// 账本口径由 Python 核定，按日展示直接汇总接口返回的日常金额。
 "use strict";
 const $ = (id) => document.getElementById(id);
 const money = (cents) => "¥" + (cents / 100).toLocaleString("zh-CN", {
@@ -8,7 +8,7 @@ const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[c]);
 const state = { ledger: null, page: "overview", editId: null, listPage: 1, request: 0, drill: null,
-  receiptId: null, category: "", merchant: null, tradeId: null, tradeBasis: "net", fund: null };
+  receiptId: null, category: "", merchant: null, tradeId: null, tradeBasis: "net", fund: null, trendLedger: null };
 const pageSize = 40;
 // 同一笔支出可能同时出现在概览、明细和侧栏中。
 const savingDaily = new Map();
@@ -156,6 +156,7 @@ function applyRoute() {
   }
   const changedRange = rangeIds.some((id, i) => $(id).value !== previousRange[i]);
   if (!state.ledger || changedRange) return refresh();
+  if (state.page === "overview") void loadSpendingTrend();
   renderDetails();
   if (state.page === "clusters") renderClusters();
 }
@@ -209,6 +210,7 @@ async function refresh() {
   $("cap").value = data.cap / 100;
   renderBudget(data.budget);
   renderOverview(data);
+  if (state.page === "overview") void loadSpendingTrend();
   renderDetails();
   if (state.page === "clusters") renderClusters();
   if ($("trade-sheet").open) renderTradeDetails();
@@ -416,7 +418,7 @@ function renderOverview(data) {
         <td>${fund.count}</td><td class="money">${money(fund.cents)}</td></tr>`).join("")}</tbody></table>` :
     '<div class="empty-state compact"><svg class="icon" aria-hidden="true"><use href="#icon-trend"/></svg><p>当前范围内没有理财买入。</p></div>';
   const receipts = data.rows.filter(row => row.income_kind === "split" && row.income_status === "settled");
-  $("aa-count").textContent = receipts.length ? receipts.length + " 笔 · 已计入收入" : "";
+  $("aa-count").textContent = receipts.length + " 笔";
   $("aa-list").innerHTML = receipts.map((row) => `
     <div class="aa-item"><div>${escapeHTML(row.merchant)} · ${money(row.cents)}
       <small>${escapeHTML(row.time.slice(0, 16))}</small>
@@ -430,6 +432,81 @@ function renderOverview(data) {
   $("months").innerHTML = periods ? `<div class="table-scroll"><table>
     <thead><tr><th>月份</th><th class="money">日常开支</th><th class="money">实际支付</th><th class="money">理财买入</th></tr></thead>
     <tbody>${periods}</tbody></table></div>` : '<p class="hint">当前范围内没有交易。</p>';
+}
+
+// 汇总后端核定的日常金额，同一天跨明细页时也只算一次。
+function spendingByDay(rows) {
+  const days = new Map();
+  for (const row of rows) {
+    const day = row.time.slice(0, 10);
+    if (!days.has(day)) days.set(day, {cents: 0, unpriced: 0});
+    if (!row.daily) continue;
+    const total = days.get(day);
+    if (row.daily_cents == null) total.unpriced++;
+    else total.cents += row.daily_cents;
+  }
+  return days;
+}
+
+function shiftDay(day, offset) {
+  const date = new Date(day + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+async function loadSpendingTrend() {
+  const ledger = state.ledger;
+  if (state.trendLedger === ledger) return;
+  state.trendLedger = ledger;
+  const query = periodQuery();
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+  const end = query.get("end") && query.get("end") < today ? query.get("end") : today;
+  const start = shiftDay(end, -29);
+  const platform = query.get("platform") || "";
+  $("trend-range").textContent = start + " 至 " + end + " · " + (platform || "全平台") + "已导入账单";
+  $("trend-total").textContent = "—";
+  try {
+    let rows = ledger.rows;
+    // 月初或自选短日期时，只补取当前列表缺少的前半段，保留平台筛选。
+    if (query.get("start") > start) {
+      $("trend-plot").textContent = "正在读取每日开支…";
+      const until = query.get("start") > end ? end : shiftDay(query.get("start"), -1);
+      const missing = new URLSearchParams({start, end: until, platform});
+      const earlier = await request("/api/ledger?" + missing);
+      if (ledger !== state.ledger) return;
+      rows = earlier.rows.concat(rows);
+    }
+    renderSpendingTrend(spendingByDay(rows), start, platform);
+  } catch (error) {
+    if (ledger !== state.ledger) return;
+    state.trendLedger = null;
+    $("trend-plot").textContent = "每日开支加载失败：" + error.message;
+  }
+}
+
+function renderSpendingTrend(totals, start, platform) {
+  const days = Array.from({length: 30}, (_, i) => {
+    const date = shiftDay(start, i);
+    return {date, total: totals.get(date)};
+  });
+  const cents = days.map(day => day.total?.cents ?? 0);
+  const peak = Math.max(...cents);
+  // 纵轴用整齐的 1、2、5 倍刻度，最小精度为一分。
+  const unit = 10 ** Math.floor(Math.log10(Math.max(1, peak / 2)));
+  const step = peak ? [1, 2, 5, 10].find(n => 2 * n * unit >= peak) * unit : 100;
+  $("trend-total").textContent = money(cents.reduce((sum, value) => sum + value, 0));
+  const axis = [2 * step, step, 0].map(value => `<span>${(value / 100).toLocaleString("zh-CN")}</span>`).join("");
+  const bars = days.map(({date, total}, i) => {
+    const params = new URLSearchParams({period: "custom", start: date, end: date, platform, bucket: "已确认日常"});
+    const note = !total ? " · 无流水" : total.unpriced ? " · 退款待核" : "";
+    const label = date.slice(5) + " · " + money(cents[i]) + note;
+    return `<a href="#${params}" aria-label="${label}，查看当日明细" data-tip="${label}"${total ? "" : ' class="no-records"'}><i style="height:${cents[i] / (2 * step) * 100}%"></i></a>`;
+  }).join("");
+  const ticks = [0, 7, 14, 21, 29].map(i =>
+    `<time datetime="${days[i].date}" style="grid-column:${i + 1}">${days[i].date.slice(5)}</time>`).join("");
+  $("trend-plot").innerHTML = `<small class="trend-unit">金额（元）</small><div class="trend-chart"><div class="trend-axis" aria-hidden="true">${axis}</div>
+    <div class="trend-bars" role="group" aria-label="逐日开支，选择日期查看明细">${bars}</div><div class="trend-dates" aria-hidden="true">${ticks}</div></div>`;
 }
 
 const categoryColors = {
@@ -718,11 +795,17 @@ function renderDetails() {
   state.listPage = Math.min(state.listPage, pages);
   const offset = (state.listPage - 1) * pageSize;
   const sort = $("detail-sort").value;
+  const byDate = sort === "recent" || sort === "oldest";
+  const dayTotals = byDate ? spendingByDay(rows) : null;
+  const subtotalLabel = bucket || state.category || $("search").value.trim() ? "筛选内日常" : "日常合计";
   let previousDay = "";
   $("trades").innerHTML = sortedRows(rows, sort, amount).slice(offset, offset + pageSize).map(row => {
     const day = row.time.slice(0, 10);
-    const heading = (sort === "recent" || sort === "oldest") && day !== previousDay
-      ? `<h3 class="bill-date">${escapeHTML(day)}</h3>` : "";
+    let heading = "";
+    if (byDate && day !== previousDay) {
+      const {cents, unpriced} = dayTotals.get(day);
+      heading = `<h3 class="bill-date"><span class="day-line"><time>${escapeHTML(day)}</time><span>${subtotalLabel} <b>${money(cents)}</b>${unpriced ? " · 退款待核" : ""}</span></span></h3>`;
+    }
     previousDay = day;
     return heading + tradeRow(row, {basis, columns: true});
   }).join("") || '<p class="hint">没有符合条件的交易。</p>';
@@ -858,6 +941,11 @@ function on(id, event, action) {
 }
 
 function bindLedger() {
+  on("trend-plot", "click", event => {
+    if (event.target.closest("a") && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      history.replaceState(null, "", rangedHref(new URLSearchParams({page: "overview"})));
+    }
+  });
   for (const tab of document.querySelectorAll("nav button")) tab.onclick = () => {
     location.hash = tab.dataset.page === "clusters" ? rangedHref(new URLSearchParams({page: "clusters"})) : tab.dataset.page;
   };
