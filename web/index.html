@@ -7,6 +7,7 @@
   <title>NMoney · 个人账本</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <script src="/imports.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -114,12 +115,34 @@
 
     <section id="imports" hidden>
       <section class="panel upload">
-        <h2>导入交易明细</h2><p>选择解压后的微信 XLSX 或支付宝 CSV 文件，可一次导入多份。</p>
-        <form id="import-form"><label class="filebox" id="file-drop"><input id="files" type="file" accept=".csv,.xlsx" multiple><svg class="icon" aria-hidden="true"><use href="#icon-upload"/></svg><strong id="file-label">选择账单文件</strong><span id="file-hint">支持多选，也可以分次添加或拖入</span></label>
-        <div id="selected-files" class="selected-files" hidden></div><button class="action" id="upload" disabled>导入所选文件</button></form>
+        <h2>导入交易明细</h2>
+        <p class="hint">微信、支付宝个人账单和支付宝网页业务账单都可以直接拖入，无需提前解压。</p>
+        <form id="import-form" autocomplete="off">
+          <label class="filebox" id="file-drop">
+            <input id="files" type="file" accept=".zip,.csv,.xlsx" multiple>
+            <svg class="icon" aria-hidden="true"><use href="#icon-upload"/></svg>
+            <strong id="file-label">选择或拖入账单</strong>
+            <span>ZIP、XLSX、CSV · 可多选 · 每份最多 16 MB</span>
+          </label>
+          <div id="selected-files" class="selected-files" hidden></div>
+          <p id="code-hint" class="hint" hidden>每份加密 ZIP 请填写对应的账单解压码。微信可在「微信支付」公众号查看。解压码仅用于本次导入，不会保存。</p>
+          <div class="actions">
+            <button class="quiet" type="submit" id="preview" disabled>预览</button>
+            <button class="action" type="button" id="upload" disabled>导入所选文件</button>
+          </div>
+        </form>
         <div id="import-results" role="status"></div>
-        <p class="hint">相同订单自动去重。重新导入会保留手工用途和备注。</p>
+        <p class="hint">预览逐份核对当前账本，不写入数据。导入时按订单去重，保留手工用途和备注。</p>
       </section>
+      <aside class="panel inbox">
+        <div class="panel-heading"><h2>最近下载</h2><button id="scan-inbox" class="text-link">刷新</button></div>
+        <div id="download-files" class="file-list" role="status"></div>
+        <p class="hint">自动识别「下载」目录中最近 3 份支付宝业务账单。网页账单只用于补记付款，收款和分账需另行核对。原文件留在原处。</p>
+        <h2 class="inbox-heading">本地收件箱</h2>
+        <div id="inbox-files" class="file-list" role="status"></div>
+        <p class="hint">把账单 ZIP 保存到下面的文件夹，刷新后即可选择。导入成功后，原件会移到「已导入」子目录。</p>
+        <div class="inbox-path"><code id="inbox-directory"></code><button class="text-link" id="copy-inbox" disabled>复制路径</button></div>
+      </aside>
     </section>
   </main>
 

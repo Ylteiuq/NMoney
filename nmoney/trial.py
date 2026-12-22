@@ -6,11 +6,7 @@ import json
 from pathlib import Path
 
 from .services.classification import classify
-from .infrastructure.database import DEFAULT_DB, initialize, repository_on, repository_session
-
-
-def first_pass(conn, start, end, apply=False):
-    return classify(repository_on(conn, immediate=apply), start, end, apply)
+from .infrastructure.database import DEFAULT_DB, initialize, repository_session
 
 
 def main():
@@ -22,7 +18,10 @@ def main():
     args = parser.parse_args()
     if args.start > args.end:
         parser.error("开始日期不能晚于结束日期")
-    initialize(args.db)
+    try:
+        initialize(args.db)
+    except ValueError as exc:
+        parser.error(str(exc))
     with repository_session(args.db, immediate=args.apply) as repo:
         result = classify(repo, args.start.isoformat(), args.end.isoformat(), args.apply)
     print(json.dumps(result, ensure_ascii=False))

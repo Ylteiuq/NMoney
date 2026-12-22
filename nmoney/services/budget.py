@@ -48,8 +48,7 @@ def budget_report(repo, month, month_data, loans):
         if status == "settled" and kind in ("extra", "split"):
             extra += row["cents"]
         if status == "settled" and kind == "repayment":
-            # 旧账本可能只有“还款”标记，没有本金关联，继续沿用其原到账金额。
-            returned += row["repayment_cents"] if row["repayment_loan"] else row["cents"]
+            returned += row["repayment_cents"]
         incomes.append({k: row[k] for k in ("id", "time", "platform", "merchant", "product", "order_id", "cents", "supplement_id", "repayment_loan", "repayment_cents", "linked_expense_id", "linked_merchant")} |
                        {"kind": kind, "choice": row["income_choice"] or "auto", "status": status})
     total = base + manual + extra

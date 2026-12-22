@@ -13,7 +13,7 @@ from wsgiref.util import setup_testing_defaults
 
 from app import application
 from nmoney.http.server import LocalWSGIServer
-from nmoney.ledger import initialize
+from nmoney.infrastructure.database import initialize
 
 
 class UnreadableBody:
@@ -80,12 +80,23 @@ class HttpContractTest(unittest.TestCase):
         self.assertEqual((status, mime), ("400 Bad Request", "application/json; charset=utf-8"))
         self.assertEqual(json.loads(data), {"error": "请从 NMoney 页面提交。"})
 
+    def test_import_size_and_header_checks_precede_body(self):
+        stream = {"wsgi.input": UnreadableBody()}
+        for path in ("/api/import", "/api/import/preview"):
+            self.assertEqual(self.call("POST", path, **stream)[0], "400 Bad Request")
+            for length in ("-1", str(16 * 1024 * 1024 + 1)):
+                status, _, _ = self.call("POST", path, HTTP_X_NMONEY="1", CONTENT_LENGTH=length, **stream)
+                self.assertEqual(status, "400 Bad Request")
+            status, _, raw = self.call("POST", path, b"x", HTTP_X_NMONEY="1", CONTENT_LENGTH="2")
+            self.assertEqual(status, "400 Bad Request")
+            self.assertIn("传输不完整", json.loads(raw)["error"])
+
     def test_response_and_request_contract(self):
         status, mime, data = self.call("GET", "/api/ping", HTTP_HOST="localhost:8765")
         self.assertEqual((status, mime), ("200 OK", "application/json; charset=utf-8"))
         self.assertEqual(json.loads(data), {"app": "NMoney", "database": str(self.path.resolve())})
         for path, mime in (("/", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"),
-                           ("/favicon.svg", "image/svg+xml")):
+                           ("/imports.js", "text/javascript"), ("/favicon.svg", "image/svg+xml")):
             status, actual, body = self.call("GET", path, **{"wsgi.input": UnreadableBody()})
             self.assertEqual((status, actual), ("200 OK", mime + "; charset=utf-8"))
             self.assertTrue(body)

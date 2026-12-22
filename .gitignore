@@ -4,6 +4,9 @@ __pycache__/
 *.py[cod]
 *.xlsx
 *.csv
+*.zip
+*.eml
+*.inbox/
 .venv/
 .DS_Store
 november-ledger.html

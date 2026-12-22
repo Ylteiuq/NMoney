@@ -34,56 +34,6 @@ function post(url, payload) {
     body: JSON.stringify(payload) });
 }
 
-// 迁移旧版浏览器留下的手工标记。所有新决定直接写入服务端。
-const dailyKey = row => JSON.stringify([row.platform, row.order_id]);
-const choicePrefix = "NMoney.daily.v1:";
-let storeName;
-let migratingChoices = false;
-async function choiceStore() {
-  if (!storeName) {
-    const ping = await request("/api/ping");
-    storeName = choicePrefix + ping.database;
-  }
-  return storeName;
-}
-
-function stagedChoices(key) {
-  return new Map(JSON.parse(localStorage.getItem(key) || "[]"));
-}
-
-async function syncChoices(key) {
-  if (!localStorage.getItem(key)) return false;
-  return navigator.locks.request(key, async () => {
-    const staged = stagedChoices(key);
-    if (!staged.size) { localStorage.removeItem(key); return false; }
-    const all = await request("/api/ledger");
-    if (!all.outflow) return false;
-    const known = all.rows.filter(r => staged.has(dailyKey(r)) && r.outflow);
-    for (const choice of ["yes", "no", null]) {
-      const ids = known.filter(r => staged.get(dailyKey(r)) === choice &&
-        !(Object.hasOwn(r, "manual_daily") ? r.manual_daily : r.daily_choice)).map(r => r.id);
-      if (ids.length) await post("/api/daily", {ids, choice, pending_only: true, sync_staged: true});
-    }
-    for (const r of known) staged.delete(dailyKey(r));
-    if (staged.size) localStorage.setItem(key, JSON.stringify([...staged]));
-    else localStorage.removeItem(key);
-    return known.length > 0;
-  });
-}
-
-async function migrateStoredChoices() {
-  if (migratingChoices) return;
-  migratingChoices = true;
-  try {
-    if (!Object.keys(localStorage).some(key => key.startsWith(choicePrefix))) return;
-    if (await syncChoices(await choiceStore())) await refresh();
-  } catch (error) {
-    notice("旧版日常选择尚未同步：" + error.message, true);
-  } finally {
-    migratingChoices = false;
-  }
-}
-
 function navigate(page) {
   state.page = page;
   for (const tab of document.querySelectorAll("nav button")) {
@@ -99,6 +49,7 @@ function navigate(page) {
   $("filters").hidden = page === "imports";
   $("cap-control").open = false;
   notice("");
+  showImports(page === "imports");
 }
 
 function rangedHref(params) {
@@ -123,10 +74,6 @@ function applyRoute() {
   const params = new URLSearchParams(hash);
   const rangeIds = ["period", "start", "end", "platform"];
   const previousRange = rangeIds.map(id => $(id).value);
-  if (params.get("bucket") === "医疗单列") {
-    params.set("category", "医疗");
-    params.set("bucket", "实际支付");
-  }
   state.category = params.get("category") || "";
   state.merchant = null;
   $("merchant-summary").open = false;
@@ -191,11 +138,6 @@ async function refresh() {
   const url = "/api/ledger?" + query;
   const data = await request(url);
   if (version !== state.request) return;
-  if (!data.daily_amount_rule) {
-    $(state.page).hidden = true;
-    throw new Error("正在运行旧版后端。请重启 NMoney 服务后刷新，读取更新后的账本。");
-  }
-  $(state.page).hidden = false;
   state.ledger = data;
   const selected = $("period").value;
   const now = new Date();
@@ -212,8 +154,6 @@ async function refresh() {
   renderDetails();
   if ($("trade-sheet").open) renderTradeDetails();
   if ($("overview-sheet").open && !$("fund-orders").hidden) renderFundOrders();
-  // 先显示 SQLite 已返回的账本。只有旧浏览器留有暂存标记时才核对数据库路径。
-  void migrateStoredChoices();
 }
 
 const incomeLabels = {extra: "计入收入", base: "已含生活费", ignore: "不计收入", pending: "待核对", repayment: "归还借款", matched: "已匹配补记", split: "AA 分摊"};
@@ -261,7 +201,7 @@ function renderBudget(budget) {
   $("supplements").innerHTML = budget.supplements.map(s => '<div class="income-item"><div>' +
     escapeHTML(s.label) + " · " + money(s.cents) + (s.trade_id ? " · 已匹配流水" : "") +
     '</div><button class="row-action" data-remove-income="' + escapeHTML(s.id) + '">撤销补记</button></div>').join("");
-  const loans = budget.loans || [];
+  const loans = budget.loans;
   $("budget-loans").innerHTML = loans.map(loan => {
     const repayments = loan.repayments.map(r => '<li>' + escapeHTML(r.time.slice(0, 10)) + " · 还款 " + money(r.credited) + "</li>").join("");
     return '<div class="income-item"><div>' + escapeHTML(loan.merchant) + " · 借出 " + money(loan.principal) +
@@ -302,7 +242,6 @@ function renderBudget(budget) {
         }
       }
     }
-    if (income.choice === "repayment" && !income.repayment_loan) select.add(new Option("归还借款（未关联）","repayment"));
     if (income.repayment_loan && income.cents > income.repayment_cents) info.textContent += " · 未抵本金 " + money(income.cents - income.repayment_cents);
     select.value = income.repayment_loan ? "loan:" + income.repayment_loan : income.choice === "matched" ? "matched:" + income.supplement_id : income.choice;
     select.dataset.savedValue = select.value;
@@ -598,7 +537,7 @@ function renderDrill(selectedCategory = $("drill-category").value) {
   if (!state.drill || $("drill").hidden || !$("overview-sheet").open) return;
   const daily = state.drill === "daily";
   const rows = state.ledger.rows.filter((r) => daily ? r.daily : r.bucket === "已计入");
-  const category = r => daily ? (r.daily_category || r.category) : r.category;
+  const category = r => daily ? r.daily_category : r.category;
   const names = new Set(rows.map(category));
   $("drill-category").replaceChildren(new Option("全部用途", ""), ...Array.from(names).sort().map(n => new Option(n, n)));
   $("drill-category").value = names.has(selectedCategory) ? selectedCategory : "";
@@ -606,7 +545,7 @@ function renderDrill(selectedCategory = $("drill-category").value) {
   $("daily-bars").innerHTML = daily ? categoryBars(state.ledger.daily_categories, "已确认日常", true) :
     categoryBars(state.ledger.categories, "已计入", true);
   const visible = rows.filter((r) => !$("drill-category").value || category(r) === $("drill-category").value);
-  const amount = r => daily ? (r.daily_cents ?? r.personal ?? 0) : r.net;
+  const amount = r => daily ? (r.daily_cents ?? 0) : r.net;
   $("drill-total").textContent = visible.length + " 笔 · " + money(visible.reduce((total, r) => total + amount(r), 0));
   $("drill-trades").innerHTML = sortedRows(visible, $("drill-sort").value, amount).map(r => tradeRow(r, {basis: daily ? "daily" : "net"})).join("") ||
     '<p class="hint">当前范围没有符合条件的消费。</p>';
@@ -642,6 +581,7 @@ function renderTradeDetails() {
   if (!row) { $("trade-sheet").close(); return; }
   const info = [];
   if (row.product && row.product !== "/") info.push(["商品说明", row.product]);
+  if (row.source_category === "网页在线支付") info.push(["账单来源", "支付宝网页账务明细"]);
   info.push(["交易时间", row.time], ["支付平台", row.platform], ["收支类型", row.direction],
     ["交易状态", row.status], ["订单号", row.order_id], ["原始金额", money(row.cents)]);
   const ledger = [["用途", row.category], ["统计状态", row.bucket]];
@@ -754,7 +694,7 @@ function renderDetails() {
   const basis = bucket === "日常净支出" ? "dailyNet" : dailyView ? "daily" : bucket === "已确认非日常" ? "paid" : gross ? "gross" : "net";
   const amount = row => tradeAmount(row, basis) ?? 0;
   const matchesBucket = row => {
-    if (bucket === "账单转入") return row.income_status || row.group_receipt;
+    if (bucket === "账单转入") return row.income_status;
     if (bucket === "实际支付") return row.payment;
     if (bucket === "全部支出") return row.outflow;
     if (bucket === "已确认非日常" && row.daily_lock) return false;
@@ -762,7 +702,7 @@ function renderDetails() {
     return !bucket || row.bucket === bucket;
   };
   const matching = state.ledger.rows.filter((row) => matchesBucket(row) &&
-    (!state.category || (dailyView ? row.daily_category || row.category : row.category) === state.category) && matchesSearch(row));
+    (!state.category || (dailyView ? row.daily_category : row.category) === state.category) && matchesSearch(row));
   if (state.category) {
     $("merchant-amount").textContent = dailyLabels[basis] || "个人实付";
     renderMerchants(matching, amount);
@@ -804,7 +744,7 @@ function renderDetails() {
 function openEditor(id) {
   const row = state.ledger.rows.find((item) => item.id === id);
   state.editId = id;
-  $("trade-label").textContent = row.time + " · " + row.merchant + " · " + money(row.cents);
+  $("trade-label").textContent = row.time + " · " + merchantLabel(row) + " · " + money(row.cents);
   $("category").replaceChildren(...state.ledger.choices.map((item) => new Option(item, item)));
   $("category").value = row.category;
   $("note").value = row.note;
@@ -844,73 +784,6 @@ async function rowAction(event) {
   if (edit) return openEditor(Number(edit.dataset.edit));
   const receipt = event.target.closest("[data-receipt]");
   if (receipt) await openReceipt(Number(receipt.dataset.receipt));
-}
-
-// 文件选择器每次只返回本次选择。队列允许从不同目录继续追加微信和支付宝文件。
-const importQueue = new Map();
-function queueFiles(files) {
-  for (const file of files) {
-    const key = JSON.stringify([file.name, file.size, file.lastModified]);
-    importQueue.set(key, file);
-  }
-  $("files").value = "";
-  renderImportQueue();
-}
-
-function renderImportQueue() {
-  const items = [];
-  for (const [key, file] of importQueue) {
-    const item = document.createElement("div");
-    const name = document.createElement("span");
-    name.textContent = file.name;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "row-action";
-    remove.textContent = "移除";
-    remove.setAttribute("aria-label", "移除 " + file.name);
-    remove.onclick = () => { importQueue.delete(key); renderImportQueue(); };
-    item.append(name, remove);
-    items.push(item);
-  }
-  $("selected-files").replaceChildren(...items);
-  $("selected-files").hidden = !items.length;
-  $("file-label").textContent = items.length ? "继续添加文件" : "选择账单文件";
-  $("upload").textContent = items.length ? "导入 " + items.length + " 份账单" : "导入所选文件";
-  $("upload").disabled = !items.length;
-}
-
-async function importFiles() {
-  const batch = [...importQueue];
-  if (!batch.length || $("upload").disabled) return;
-  $("upload").disabled = true;
-  $("upload").setAttribute("aria-busy", "true");
-  $("upload").textContent = "正在导入 " + batch.length + " 份账单…";
-  $("files").disabled = true;
-  $("selected-files").inert = true;
-  $("import-results").replaceChildren();
-  try {
-    await Promise.all(batch.map(async ([key, file]) => {
-      const line = document.createElement("p");
-      $("import-results").append(line);
-      line.textContent = file.name + " · 正在导入…";
-      try {
-        const result = await request("/api/import?" + new URLSearchParams({filename: file.name}), {
-          method: "POST", headers: {"X-NMoney": "1", "Content-Type": "application/octet-stream"}, body: file
-        });
-        line.textContent = file.name + " · 新增 " + result.added + " 笔，更新 " + result.changed + " 笔，重复 " + result.skipped + " 笔。";
-        importQueue.delete(key);
-      } catch (error) {
-        line.textContent = file.name + " · " + error.message;
-        line.className = "error";
-      }
-    }));
-    await refresh();
-  } finally {
-    $("upload").removeAttribute("aria-busy");
-    $("files").disabled = false;
-    $("selected-files").inert = false;
-    renderImportQueue();
-  }
 }
 
 function on(id, event, action) {
@@ -1157,21 +1030,8 @@ function bindLedger() {
     await refresh();
     notice("用途已保存。");
   });
-  on("files", "change", () => queueFiles($("files").files));
-  for (const eventName of ["dragenter", "dragover"]) {
-    $("file-drop").addEventListener(eventName, event => {
-      event.preventDefault();
-      $("file-drop").classList.add("dragging");
-    });
-  }
-  $("file-drop").addEventListener("dragleave", () => $("file-drop").classList.remove("dragging"));
-  $("file-drop").addEventListener("drop", event => {
-    event.preventDefault();
-    $("file-drop").classList.remove("dragging");
-    if (!$("files").disabled) queueFiles(event.dataTransfer.files);
-  });
-  on("import-form", "submit", importFiles);
   Promise.resolve().then(applyRoute).catch((error) => notice(error.message, true));
 }
 
+const showImports = bindImports();
 bindLedger();

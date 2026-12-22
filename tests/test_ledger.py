@@ -3,17 +3,24 @@
 import csv
 import io
 import json
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
-from urllib.parse import urlencode
+from unittest.mock import patch
+from urllib.parse import quote, urlencode
 from wsgiref.util import setup_testing_defaults
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from app import application
-from nmoney.ledger import database, import_statement, initialize
-from nmoney.statements import Statement, Transaction
+from nmoney.infrastructure.database import initialize, repository_session
+from nmoney.models.statement import Statement, Transaction
+from nmoney.services.classification import classify
+from nmoney.services.ledger import LedgerService
 
 
 def alipay(orders, exported="2026-11-23 06:00:00"):
@@ -57,18 +64,28 @@ def wechat(order):
     return data.getvalue()
 
 
-class LedgerTest(unittest.TestCase):
+def zipped(entries):
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for filename, data in entries:
+            archive.writestr(filename, data)
+    return output.getvalue()
+
+
+class LedgerCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "ledger.db"
         initialize(self.path)
+        self.service = LedgerService(partial(repository_session, self.path))
         self.app = application(self.path)
 
-    def fetch(self, path, body=None, query=None, status="200 OK"):
+    def fetch(self, path, body=None, query=None, status="200 OK", *, code=""):
         env = {}
         setup_testing_defaults(env)
         env.update(PATH_INFO=path, QUERY_STRING=urlencode(query or {}))
+        env["HTTP_X_NMONEY_ZIP_CODE"] = quote(code)
         if body is not None:
             if isinstance(body, dict):
                 body = json.dumps(body).encode()
@@ -85,6 +102,118 @@ class LedgerTest(unittest.TestCase):
     def mark(self, row, category, rule="keep"):
         self.fetch("/api/annotate", {"id": row["id"], "category": category, "note": "手工备注", "rule": rule})
 
+
+class ImportTest(LedgerCase):
+    @unittest.skipUnless(shutil.which("zip"), "需要 zip 命令生成虚构的 ZipCrypto 测试包")
+    def test_encrypted_wechat_preview_then_import(self):
+        order = "000019001234567890123456789"
+        (self.path.parent / "test.xlsx").write_bytes(wechat(order))
+        # 命令行只用虚构密码来构造测试包。应用读取用户文件时不调用外部命令。
+        data = subprocess.check_output(["zip", "-q", "-P", "001234", "-", "test.xlsx"], cwd=self.path.parent)
+        query = {"filename": "微信.ZIP"}
+        before = self.path.read_bytes()
+        for code in ("", "wrong-password", "1234"):
+            result = self.fetch("/api/import", data, query, "400 Bad Request", code=code)
+            self.assertIn("解压码", result["error"])
+            if code:
+                self.assertNotIn(code, result["error"])
+        preview = self.fetch("/api/import/preview", data, query, code="001234")
+        self.assertEqual(preview, dict(platform="微信", start="2026-11-08", end="2026-11-08", count=1,
+                                       preview=True, added=1, changed=0, skipped=0))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.fetch("/api/import", data, query, code="001234"), dict(preview, preview=False))
+        self.assertEqual(self.fetch("/api/ledger")["rows"][0]["order_id"], order)
+        self.assertEqual(self.fetch("/api/import", data, query, code="001234")["skipped"], 1)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("bsdtar"), "需要 macOS 的 libarchive")
+    def test_encrypted_alipay_aes(self):
+        (self.path.parent / "test.csv").write_bytes(alipay([("a", "餐饮美食", "2.50", "交易成功")]))
+        data = subprocess.check_output(["bsdtar", "--format", "zip", "--options", "zip:encryption=aes256",
+                                        "--passphrase", "012345", "-cf", "-", "test.csv"], cwd=self.path.parent)
+        query = {"filename": "支付宝.zip"}
+        self.fetch("/api/import", data, query, "400 Bad Request", code="12345")
+        self.assertEqual(self.fetch("/api/import", data, query, code="012345")["platform"], "支付宝")
+        self.assertEqual(self.fetch("/api/ledger")["rows"][0]["cents"], 250)
+
+    def test_preview_does_not_advance_snapshot_or_reclassify(self):
+        self.upload("a.csv", alipay([("a", "其他", "12.00", "交易成功")]))
+        row = self.fetch("/api/ledger")["rows"][0]
+        self.mark(row, "休闲")
+        refund = ("a", "其他", "12.00", "已全额退款")
+        data = zipped([("账单.csv", alipay([refund, refund], "2026-11-25 08:00:00"))])
+        before = self.path.read_bytes()
+        with patch("nmoney.services.ledger.classify", side_effect=AssertionError("预览不应写入")):
+            result = self.fetch("/api/import/preview", data, {"filename": "a.zip"})
+        self.assertEqual((result["changed"], result["skipped"]), (1, 1))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.upload("a.zip", data), dict(result, preview=False))
+        self.assertEqual(self.fetch("/api/ledger")["rows"][0]["note"], "手工备注")
+
+    def test_invalid_zip_is_rejected_as_a_whole(self):
+        good = ("a.csv", alipay([("a", "其他", "1.00", "交易成功")]))
+        for data in (b"broken", zipped([]), zipped([good, ("extra.pdf", b"x")]), zipped([("a.pdf", b"x")]),
+                     zipped([("../a.csv", good[1])]), zipped([("a.xlsx", b"broken")]), zipped([("a.csv", b"")])):
+            self.upload("bill.zip", data, "400 Bad Request")
+        self.assertEqual(self.fetch("/api/ledger")["rows"], [])
+
+    def test_zip_limits_and_malformed_workbook(self):
+        book = wechat("untrusted")
+        with patch("nmoney.infrastructure.archives.MAX_FILE", len(book) - 1):
+            result = self.upload("bill.zip", zipped([("a.xlsx", book)]), "400 Bad Request")
+            self.assertIn("16 MB", result["error"])
+        with ZipFile(io.BytesIO(book)) as original:
+            contents = {entry: original.read(entry) for entry in original.namelist()}
+        sheet = "xl/worksheets/sheet1.xml"
+        for invalid in (b"<!DOCTYPE worksheet>" + contents[sheet],
+                        contents[sheet].replace(b'r="A1"', b'r="ZZZ1"'),
+                        contents[sheet].replace(b"<v>0</v>", b"<v>-1</v>")):
+            payload = zipped({**contents, sheet: invalid}.items())
+            self.upload("bill.zip", zipped([("a.xlsx", payload)]), "400 Bad Request")
+        self.assertEqual(self.fetch("/api/ledger")["rows"], [])
+
+    def test_inbox_archive_failure_does_not_undo_import(self):
+        inbox = Path(self.fetch("/api/inbox")["directory"])
+        path = inbox / "账单.zip"
+        path.write_bytes(zipped([("a.xlsx", wechat("a"))]))
+        (inbox / "已导入").symlink_to(self.path.parent, target_is_directory=True)
+        query = {"inbox": self.fetch("/api/inbox")["files"][0]["id"]}
+        saved = self.fetch("/api/import", b"", query)
+        self.assertIn("未能归档", saved["warning"])
+        self.assertTrue(path.exists())
+        self.assertEqual(len(self.fetch("/api/ledger")["rows"]), 1)
+        self.assertEqual(self.fetch("/api/import", b"", query)["skipped"], 1)
+
+    def test_inbox_only_archives_confirmed_current_file(self):
+        inbox = Path(self.fetch("/api/inbox")["directory"])
+        self.assertTrue(inbox.is_dir())
+        path = inbox / "账单.zip"
+        path.write_bytes(b"incomplete")
+        (inbox / "other.csv").write_bytes(b"ignored")
+        (inbox / ".temp.zip").write_bytes(b"ignored")
+        (inbox / "link.zip").symlink_to(self.path)
+        pending, = self.fetch("/api/inbox")["files"]
+        self.assertEqual(pending["name"], path.name)
+        self.fetch("/api/import", b"", {"inbox": pending["id"]}, "400 Bad Request")
+        self.assertTrue(path.exists())
+        data = zipped([("bill.xlsx", wechat("abc"))])
+        path.write_bytes(data)
+        for old in (pending["id"], "../ledger.db", str(path)):
+            self.fetch("/api/import", b"", {"inbox": old}, "400 Bad Request")
+        query = {"inbox": self.fetch("/api/inbox")["files"][0]["id"]}
+        self.fetch("/api/import", data, query, "400 Bad Request")
+        self.fetch("/api/import/preview", b"", query)
+        with patch("nmoney.services.ledger.classify", side_effect=ValueError("模拟失败")):
+            self.fetch("/api/import", b"", query, "400 Bad Request")
+        self.assertTrue(path.exists())
+        self.assertEqual(self.fetch("/api/ledger")["rows"], [])
+        self.assertEqual(self.fetch("/api/import", b"", query)["added"], 1)
+        self.assertEqual(self.fetch("/api/inbox")["files"], [])
+        archived, = (inbox / "已导入").iterdir()
+        self.assertEqual(archived.read_bytes(), data)
+        self.assertFalse(path.exists())
+
+
+class LedgerTest(LedgerCase):
     def test_overlap_snapshot_and_refund(self):
         order = "202611080000000000000001"
         original = [(order, "餐饮美食", "20.00", "交易成功"),
@@ -112,9 +241,10 @@ class LedgerTest(unittest.TestCase):
         self.upload("支付宝.csv", alipay([("meal", "餐饮美食", "120.00", "交易成功")]))
         before = self.fetch("/api/ledger")
         payload = {"id": before["rows"][0]["id"], "category": "借出", "note": "修改中的备注",
-                   "rule": "set", "include_over_cap": True}
-        error = self.fetch("/api/annotate", payload, status="400 Bad Request")
-        self.assertEqual(error["error"], "请先选择一项消费用途，再手动计入。")
+                   "rule": "set"}
+        with patch("nmoney.services.ledger.classify", side_effect=ValueError("初分失败")):
+            error = self.fetch("/api/annotate", payload, status="400 Bad Request")
+        self.assertEqual(error["error"], "初分失败")
         self.assertEqual(self.fetch("/api/ledger"), before)
 
     def test_cap_manual_and_merchant_rule(self):
@@ -150,10 +280,9 @@ class LedgerTest(unittest.TestCase):
             self.assertTrue(self.fetch(path))
 
     def add_trades(self, *trades):
-        with database(self.path) as conn:
-            for trade in trades:
-                import_statement(conn, Statement(trade.platform, "2026-12-03 14:00:00", [trade]))
-            return {r["order_id"]: r["id"] for r in conn.execute("SELECT id, order_id FROM trades")}
+        for trade in trades:
+            self.service.import_statement(Statement(trade.platform, "2026-12-03 14:00:00", [trade]))
+        return {r["order_id"]: r["id"] for r in self.service.dashboard()["rows"]}
 
     def test_cross_month_aa_and_over_cap_exception(self):
         self.fetch("/api/cap", {"cents": 10000})
@@ -188,14 +317,15 @@ class LedgerTest(unittest.TestCase):
         before_override = self.fetch("/api/ledger", query=november)
         self.assertEqual(before_override["known_over_cap"], 11200)
         self.assertEqual(before_override["deducted_receipts"], 0)
-        annotation = {"id": ids["meal"], "category":"餐饮", "rule":"keep", "note":"聚餐", "include_over_cap":True}
-        self.fetch("/api/annotate", annotation)
+        self.mark({"id": ids["meal"]}, "餐饮")
+        self.assertEqual(self.fetch("/api/ledger", query=november)["groups"]["已计入"]["count"], 0)
+        self.fetch("/api/daily", {"ids": [ids["meal"]], "choice": "yes"})
         self.add_trades(payment)
         included = self.fetch("/api/ledger", query=november)
         self.assertEqual(included["groups"]["已计入"]["cents"], 11200)
         self.assertEqual(included["known_spending"], before_override["known_spending"])
         self.assertEqual(included["known_over_cap"], 0)
-        self.fetch("/api/annotate", dict(annotation, include_over_cap=False))
+        self.fetch("/api/daily", {"ids": [ids["meal"]], "choice": "no"})
         self.assertEqual(self.fetch("/api/ledger", query=november)["groups"]["已计入"]["count"],0)
 
     def test_payments_after_later_refund(self):
@@ -235,23 +365,23 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(data["groups"]["已计入"]["cents"],1407)
         self.assertEqual(data["known_spending"],1407)
 
-    def test_merged_categories_on_existing_and_new_trades(self):
+    def test_only_current_categories_accepted(self):
         def pay(order, merchant, product):
             return Transaction("微信", order, "2026-11-15 10:00:00", merchant, product,
                                "商户消费", "支出", 1000, "支付成功")
         ids = self.add_trades(pay("a", "甲店", "商品"), pay("b", "乙店", "商品"),
                               pay("c", "丙店", "耳机"), pay("d", "公寓", "洗衣机"))
-        with database(self.path) as conn:
-            conn.execute("UPDATE trades SET manual_category='咖啡', note='原备注' WHERE id=?", (ids["a"],))
-            conn.execute("INSERT INTO merchant_rules VALUES ('微信','乙店','洗衣')")
+        self.mark({"id": ids["a"]}, "餐饮")
+        self.mark({"id": ids["b"]}, "日用", "set")
         state = self.fetch("/api/ledger")
         rows = {r["order_id"]: r for r in state["rows"]}
-        self.assertEqual((rows["a"]["manual_category"], rows["a"]["note"]), ("餐饮", "原备注"))
+        self.assertEqual((rows["a"]["manual_category"], rows["a"]["note"]), ("餐饮", "手工备注"))
         self.assertEqual(rows["b"]["merchant_category"], "日用")
         self.assertTrue({"咖啡", "数码", "洗衣"}.isdisjoint(state["choices"]))
         self.assertEqual(dict(state["categories"]), {"餐饮": 1000, "日用": 2000, "休闲": 1000})
         self.fetch("/api/daily", {"ids": [ids["a"]], "choice": "yes"})
-        self.mark(rows["a"], "数码")
+        self.fetch("/api/annotate", {"id": ids["a"], "category": "数码", "note": "", "rule": "keep"},
+                   status="400 Bad Request")
         self.assertEqual(self.fetch("/api/ledger")["groups"]["日常生活"]["cents"], 4000)
 
     def test_all_outflows_and_independent_daily_choices(self):
@@ -288,7 +418,6 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.fetch("/api/ledger")["groups"]["日常生活"]["cents"], 0)
 
     def test_initial_classification_preserves_manual_edits_and_uncertain_orders(self):
-        from nmoney.trial import first_pass
         def pay(order, merchant, product):
             return Transaction("微信", order, "2026-11-15 10:00:00", merchant, product,
                                "商户消费", "支出", 1200, "支付成功")
@@ -298,8 +427,8 @@ class LedgerTest(unittest.TestCase):
         for order in ("a", "b"):
             self.mark(rows[order], "餐饮")
         def trial(apply):
-            with database(self.path) as conn:
-                return first_pass(conn, "2026-11-01", "2026-11-30", apply)
+            with repository_session(self.path, immediate=apply) as repo:
+                return classify(repo, "2026-11-01", "2026-11-30", apply)
         self.assertEqual(trial(False)["yes"], 5)
         self.assertEqual(self.fetch("/api/ledger")["outflow"]["pending"], 0)
         trial(True)
@@ -365,9 +494,8 @@ class LedgerTest(unittest.TestCase):
         self.fetch("/api/budget/income", {"id":ids["sale"],"kind":"extra"})
         self.assertEqual(budget()["remaining"],272200)
         # 同一订单的较新快照确认收货，卖货款只在这时候进入可用额度。
-        with database(self.path) as conn:
-            updated = tx("sale", 8000, "收入", "收入", "买家", "闲鱼卖笔", "交易成功")
-            import_statement(conn, Statement("支付宝", "2026-12-04", [updated]))
+        updated = tx("sale", 8000, "收入", "收入", "买家", "闲鱼卖笔", "交易成功")
+        self.service.import_statement(Statement("支付宝", "2026-12-04", [updated]))
         self.assertEqual(budget()["remaining"],280200)
         self.assertEqual(self.fetch("/api/ledger", query={"budget_month":"2026-12"})["budget"]["remaining"],200000)
 
@@ -377,10 +505,7 @@ class LedgerTest(unittest.TestCase):
         trades = [pay("regular", 1250, "餐饮美食"), pay("gift", 20000, "生日"), pay("pen", 25900, "日用百货"),
                   pay("member", 63000, "订阅", "微信"), pay("extra", 3700, "电影票")]
         ids = self.add_trades(*trades)
-        # 历史版本分别保存了上限例外和日常手动选择，升级后都应生效。
-        with database(self.path) as conn:
-            conn.execute("INSERT INTO included_exceptions VALUES (?)", (ids["gift"],))
-            conn.execute("INSERT INTO daily_choices VALUES (?, 'yes')", (ids["pen"],))
+        self.fetch("/api/daily", {"ids": [ids["gift"], ids["pen"]], "choice": "yes"})
         query = {"start": "2026-11-01", "end": "2026-11-30", "budget_month": "2026-11"}
         def report(**filters):
             return self.fetch("/api/ledger", query=dict(query, **filters))
@@ -419,11 +544,30 @@ class LedgerTest(unittest.TestCase):
             Transaction("微信","transfer","2026-11-10 18:00:00","同学","/","转账","支出",500,"对方已收钱"))
         rows = {r["order_id"]:r for r in self.fetch("/api/ledger")["rows"]}
         self.assertEqual([rows[k]["daily_choice"] for k in ("meal","fund","transfer")], ["yes","no","yes"])
-        self.assertEqual(rows["meal"]["initial_daily"],"yes")
+        self.assertIsNone(rows["meal"]["manual_daily"])
         self.fetch("/api/daily", {"ids":[ids["meal"]],"choice":None})
         self.upload("新增.csv", alipay([("next","其他","1.00","交易成功")]))
         meal = next(r for r in self.fetch("/api/ledger")["rows"] if r["order_id"]=="meal")
-        self.assertEqual((meal["initial_daily"],meal["daily_choice"]), ("pending",None))
+        self.assertEqual((meal["manual_daily"],meal["daily_choice"]), ("pending",None))
+
+    def test_daily_review_idempotence_batch_rollback_and_reimport(self):
+        self.upload("支付宝.csv", alipay([("a", "餐饮美食", "220.00", "交易成功"),
+                                         ("b", "餐饮美食", "9.00", "交易成功")]))
+        a, b = sorted(self.fetch("/api/ledger")["rows"], key=lambda r: r["order_id"])
+        pending = {"ids": [a["id"], a["id"]], "choice": None}
+        self.assertEqual(self.fetch("/api/daily", pending)["changed"], 1)
+        self.assertEqual(self.fetch("/api/daily", pending)["changed"], 0)
+        before = self.fetch("/api/ledger")
+        self.fetch("/api/daily", {"ids": [a["id"], 999], "choice": "yes"}, status="400 Bad Request")
+        self.assertEqual(self.fetch("/api/ledger"), before)
+        batch = {"ids": [a["id"], b["id"]], "choice": "yes", "pending_only": True}
+        self.assertEqual(self.fetch("/api/daily", batch)["changed"], 1)
+        self.assertEqual(self.fetch("/api/daily", batch)["changed"], 0)
+        self.upload("新账单.csv", alipay([("a", "餐饮美食", "220.00", "已退款(￥10.00)")], "2026-12-01 01:00:00"))
+        self.fetch("/api/cap", {"cents": 500})
+        data = self.fetch("/api/ledger")
+        self.assertEqual({r["id"]: r["manual_daily"] for r in data["rows"]}, {a["id"]: "yes", b["id"]: None})
+        self.assertEqual(data["groups"]["日常生活"], {"count": 1, "cents": 21000})
 
     def test_repayment_matching_and_settlement(self):
         def transfer(order, date, amount, incoming):
@@ -443,6 +587,7 @@ class LedgerTest(unittest.TestCase):
             return self.fetch("/api/budget/income",{"id":ids[order],"kind":"repayment","loan_id":loan},status=status)
         def settle(closed):
             self.fetch("/api/loans/settle",{"loan_id":loan,"closed":closed})
+        self.fetch("/api/budget/income", {"id": ids["first"], "kind": "repayment"}, status="400 Bad Request")
         link("early","400 Bad Request")
         for name in ("first","first","second"):
             link(name)
@@ -480,8 +625,7 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(report()["cap"], 20000)
         self.assertEqual(report()["budget"]["spent"], 20000)
         # 较新快照把 260 元的订单退至刚好 200 元。无需重新标注。
-        with database(self.path) as conn:
-            import_statement(conn, Statement("支付宝", "2026-12-04", [pay("partial", 26000, "已退款(￥60.00)")]))
+        self.service.import_statement(Statement("支付宝", "2026-12-04", [pay("partial", 26000, "已退款(￥60.00)")]))
         data = report()
         self.assertEqual(data["daily_categories"], [["医疗", 40000]])
         self.assertEqual(data["groups"]["日常生活"]["count"], 2)
@@ -495,14 +639,11 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(report()["cap"], 15000)
         self.assertEqual(report()["daily_categories"], [["医疗", 20001]])
 
-    def test_old_daily_predictions_are_ignored_but_manual_choices_persist(self):
+    def test_automatic_daily_and_manual_choices_persist(self):
         def buy(order, cents):
             return Transaction("微信", order, "2026-12-01 09:00:00", "商户", "商品",
                                "商户消费", "支出", cents, "支付成功")
         ids = self.add_trades(buy("small", 900), buy("large", 25000), buy("manual", 900))
-        with database(self.path) as conn:
-            conn.execute("UPDATE trades SET initial_daily='no', daily_source='peers' WHERE id=?", (ids["small"],))
-            conn.execute("UPDATE trades SET initial_daily='yes', daily_source='peers' WHERE id=?", (ids["large"],))
         self.fetch("/api/daily", {"ids": [ids["manual"]], "choice": "no"})
         self.add_trades(buy("similar", 900))
         data = self.fetch("/api/ledger", query={"budget_month": "2026-12"})
@@ -533,11 +674,9 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual((budget()["extra"], budget()["spent"], budget()["remaining"]), (3500, 1800, 201700))
         # 回款撤销只影响到账月份的预算；原付款的个人承担额单独用于对账。
         cancelled = tx("share", 2600, "转账", "收入", "已撤销")
-        with database(self.path) as conn:
-            import_statement(conn, Statement("微信", "2026-12-04 00:00:00", [cancelled]))
+        self.service.import_statement(Statement("微信", "2026-12-04 00:00:00", [cancelled]))
         self.assertEqual((budget("2026-11")["spent"], budget()["extra"]), (3900, 900))
-        with database(self.path) as conn:
-            import_statement(conn, Statement("微信", "2026-12-05 00:00:00",
+        self.service.import_statement(Statement("微信", "2026-12-05 00:00:00",
                                              [tx("share", 2600, "转账", "收入", "已存入零钱")]))
         self.assertEqual(budget("2026-11")["spent"], 3900)
         self.assertIn(ids["meal"], [r["id"] for r in self.fetch("/api/aa-options", query={"receipt_id":ids["share"]})])
@@ -555,19 +694,16 @@ class LedgerTest(unittest.TestCase):
     def test_red_packet_is_income_when_received_and_manual_choice_survives_reimport(self):
         def packet(status):
             return Transaction("微信", "gift", "2026-12-07 12:00:00", "朋友", "/", "微信红包", "收入", 880, status)
-        with database(self.path) as conn:
-            import_statement(conn, Statement("微信", "2026-12-07 13:00:00", [packet("待领取")]))
+        self.service.import_statement(Statement("微信", "2026-12-07 13:00:00", [packet("待领取")]))
         def report():
             return self.fetch("/api/ledger", query={"budget_month":"2026-12"})
         data = report()
         self.assertEqual(data["budget"]["extra"], 0)
         ident = data["rows"][0]["id"]
-        with database(self.path) as conn:
-            import_statement(conn, Statement("微信", "2026-12-08 08:00:00", [packet("已领取")]))
+        self.service.import_statement(Statement("微信", "2026-12-08 08:00:00", [packet("已领取")]))
         self.assertEqual(report()["budget"]["remaining"], 200880)
         self.fetch("/api/budget/income", {"id":ident, "kind":"ignore"})
-        with database(self.path) as conn:
-            import_statement(conn, Statement("微信", "2026-12-09 08:00:00", [packet("已存入零钱")]))
+        self.service.import_statement(Statement("微信", "2026-12-09 08:00:00", [packet("已存入零钱")]))
         self.assertEqual(report()["budget"]["remaining"], 200000)
         self.fetch("/api/budget/income", {"id":ident, "kind":"auto"})
         self.assertEqual(report()["budget"]["remaining"], 200880)

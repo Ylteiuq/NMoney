@@ -18,4 +18,14 @@
 3. `LedgerRepository.link_receipt` 把两个 ID 写入 `aa_links`。事务成功提交后，控制器返回 `{"ok": true}`。如果核对失败，事务回滚，API 中间件将错误转成响应。
 4. 下次读概览时，服务先查所有日期的回款，再按原付款的日期和平台筛选。个人承担额随关联更新。预算分别在付款月份记退款后日常支出，在到账月份记收入。
 
-[trial.py](trial.py) 是初分命令行入口。[ledger.py](ledger.py) 保留供已有脚本传入 SQLite 连接的接口，事务由连接持有者管理。[statements.py](statements.py) 保留原有的账单对象和解析函数导入路径。
+[trial.py](trial.py) 是初分命令行入口。Python 脚本直接从 [models/statement.py](models/statement.py) 导入 `Statement` 和 `Transaction`，从 [infrastructure/statements.py](infrastructure/statements.py) 导入 `parse_statement`。账本操作和应用入口共用同一个服务。
+
+```python
+from functools import partial
+from nmoney.infrastructure.database import DEFAULT_DB, initialize, repository_session
+from nmoney.services.ledger import LedgerService
+
+initialize(DEFAULT_DB)
+ledger = LedgerService(partial(repository_session, DEFAULT_DB))
+print(ledger.dashboard()["groups"])
+```

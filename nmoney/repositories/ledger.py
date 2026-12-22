@@ -7,8 +7,7 @@ from ..models.statement import Transaction
 
 # Transaction 的前两列 platform、order_id 标识原单，更新快照时只改其余平台字段。
 TRADE_FIELDS = tuple(field.name for field in fields(Transaction))
-RAW_FIELDS = TRADE_FIELDS[2:]
-SNAPSHOT_FIELDS = RAW_FIELDS + ("exported_at",)
+SNAPSHOT_FIELDS = TRADE_FIELDS[2:] + ("exported_at",)
 
 
 class LedgerRepository:
@@ -78,12 +77,6 @@ class LedgerRepository:
     def annotate(self, trade_id, category, note):
         self.conn.execute("UPDATE trades SET manual_category=?, note=? WHERE id=?", (category, note, trade_id))
 
-    def include_over_cap(self, trade_id):
-        self.conn.execute("INSERT OR IGNORE INTO included_exceptions VALUES (?)", (trade_id,))
-
-    def remove_exception(self, trade_id):
-        return self.conn.execute("DELETE FROM included_exceptions WHERE trade_id=?", (trade_id,)).rowcount
-
     def set_merchant_rule(self, platform, merchant, category):
         self.conn.execute("""
             INSERT INTO merchant_rules VALUES (?, ?, ?)
@@ -93,23 +86,9 @@ class LedgerRepository:
     def remove_merchant_rule(self, platform, merchant):
         self.conn.execute("DELETE FROM merchant_rules WHERE platform=? AND merchant=?", (platform, merchant))
 
-    def has_daily_choice(self, trade_id):
-        return self.conn.execute("SELECT 1 FROM daily_choices WHERE trade_id=?", (trade_id,)).fetchone() is not None
-
-    def reset_daily_choice(self, trade_id):
-        """将初分标为 pending 并撤销手动决定，返回这一笔是否发生了变化。"""
-        cleared = self.conn.execute("""UPDATE trades SET initial_daily='pending'
-                                       WHERE id=? AND initial_daily IS NOT 'pending'""", (trade_id,)).rowcount
-        removed = self.conn.execute("DELETE FROM daily_choices WHERE trade_id=?", (trade_id,)).rowcount
-        return bool(cleared or removed)
-
-    def insert_daily_choice(self, trade_id, choice):
-        return self.conn.execute("INSERT OR IGNORE INTO daily_choices VALUES (?,?)", (trade_id, choice)).rowcount
-
-    def upsert_daily_choice(self, trade_id, choice):
-        return self.conn.execute("""INSERT INTO daily_choices VALUES (?,?)
-            ON CONFLICT(trade_id) DO UPDATE SET choice=excluded.choice WHERE choice != excluded.choice""",
-                                 (trade_id, choice)).rowcount
+    def set_daily_choice(self, trade_id, choice):
+        return self.conn.execute("UPDATE trades SET manual_daily=? WHERE id=? AND manual_daily IS NOT ?",
+                                 (choice, trade_id, choice)).rowcount
 
     def set_initial_category(self, trade_id, category):
         self.conn.execute("UPDATE trades SET initial_category=? WHERE id=?", (category, trade_id))
@@ -156,7 +135,7 @@ class LedgerRepository:
                UNION SELECT month FROM income_supplements ORDER BY month DESC""")]
 
     def trades(self, start, end, platform, loans_only=False):
-        """按范围取流水，附上商户规则、日常选择、上限例外和回款所对应的原单。"""
+        """按范围取流水，附上商户规则、收入归属和回款所对应的原单。"""
         clauses, params = [], []
         if start:
             clauses.append("t.time >= ?")
@@ -172,13 +151,11 @@ class LedgerRepository:
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         # 手工标注和回款关联都可以缺省。LEFT JOIN 让尚未分类的流水也出现在列表中。
         return self.conn.execute("""
-            SELECT t.*, r.category AS merchant_category, x.trade_id IS NOT NULL AS include_over_cap, d.choice AS daily_choice,
+            SELECT t.*, r.category AS merchant_category,
                    a.expense_id AS linked_expense_id, e.merchant AS linked_merchant, e.time AS linked_time,
                    e.status AS linked_status, ic.kind AS income_choice, ic.supplement_id, lr.loan_id AS linked_loan_id
             FROM trades t LEFT JOIN merchant_rules r
                 ON t.merchant=r.merchant AND t.platform=r.platform
-            LEFT JOIN included_exceptions x ON x.trade_id=t.id
-            LEFT JOIN daily_choices d ON d.trade_id=t.id
             LEFT JOIN income_choices ic ON ic.trade_id=t.id
             LEFT JOIN loan_repayments lr ON lr.receipt_id=t.id
             LEFT JOIN aa_links a ON a.receipt_id=t.id

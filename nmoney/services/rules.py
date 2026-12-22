@@ -6,7 +6,6 @@ import re
 
 
 SPENDING = ("餐饮", "校园消费", "日用", "交通", "美团", "医疗", "会员订阅", "休闲", "人情", "其他消费")
-LEGACY_CATEGORIES = {"咖啡": "餐饮", "数码": "休闲", "洗衣": "日用"}
 EXCLUSIONS = ("借出", "代付待回款", "投资理财", "内部划转", "其他非消费")
 CHOICES = ("未知",) + SPENDING + EXCLUSIONS
 
@@ -86,10 +85,6 @@ def income_status(row):
     return "waiting"
 
 
-def is_group_receipt(tx):
-    return tx["source_category"] == "群收款" and income_status(tx) == "settled"
-
-
 def receipts_by_expense(links):
     """AA 分摊以有效到账为准，月份和平台不限制被抵扣的原单。"""
     by_expense = defaultdict(list)
@@ -133,8 +128,7 @@ def is_outflow(tx):
 def evaluate(tx, cap, receipts=()):
     """AA 回款归到原付款日。个人实付先扣平台退款，再扣已关联的朋友回款。"""
     state = payment_state(tx)
-    manual = LEGACY_CATEGORIES.get(tx["manual_category"], tx["manual_category"])
-    merchant = LEGACY_CATEGORIES.get(tx["merchant_category"], tx["merchant_category"])
+    manual, merchant = tx["manual_category"], tx["merchant_category"]
     # 单笔标注优先，再看商户规则和商品描述。模型只补仍然未知的用途。
     category = manual or merchant or guess_category(tx)
     if category == "未知" and not manual and not merchant and tx["initial_category"]:
@@ -148,11 +142,7 @@ def evaluate(tx, cap, receipts=()):
         paid = after_refund(tx)
         refund = tx["cents"] - paid
         net = max(0, paid - received)
-    # 旧初分的 yes/no 已停用。pending 仅由用户主动退回待确认时写入。
-    manual_daily = tx["daily_choice"] or ("pending" if tx["initial_daily"] == "pending" else None)
-    # 兼容历史的超限例外。用户后来逐笔改为非日常或待确认时，以新决定为准。
-    if manual_daily is None and tx["include_over_cap"]:
-        manual_daily = "yes"
+    manual_daily = tx["manual_daily"]
     over_cap = state == "支出" and paid > cap
     if state != "支出":
         bucket, category = "非消费", state
@@ -173,24 +163,23 @@ def evaluate(tx, cap, receipts=()):
         paid = personal = 0
         refund = tx["cents"]
     lock = None
-    automatic = None
+    daily_choice = None
     if outflow:
         if state == "支出" and category not in EXCLUSIONS:
-            automatic = "no" if over_cap else "yes"
-        elif state != "退款待核对":
+            daily_choice = manual_daily or ("no" if over_cap else "yes")
+        elif state == "退款待核对":
+            daily_choice = manual_daily
+        else:
             lock = category + "单列"
-            automatic = "no"
-    daily_choice = automatic
-    if outflow and not lock and manual_daily:
-        daily_choice = None if manual_daily == "pending" else manual_daily
+            daily_choice = "no"
+        if daily_choice == "pending":
+            daily_choice = None
     return dict(tx, over_daily_cap=over_cap, daily_lock=lock, daily_cents=paid if daily_choice == "yes" else 0, daily_category=category,
-                manual_category=manual, merchant_category=merchant, category=category,
+                category=category,
                 bucket=bucket, net=net, editable=state == "支出",
                 outflow=outflow, paid_cents=paid if outflow else None, personal=personal if outflow else None,
                 payment=outflow and category not in ("投资理财", "内部划转"), refund_cents=refund,
-                initial_daily="pending" if tx["initial_daily"] == "pending" else automatic, daily_source=None,
-                manual_daily=manual_daily, daily_choice=daily_choice,
-                daily=outflow and daily_choice == "yes", group_receipt=is_group_receipt(tx),
+                daily_choice=daily_choice, daily=daily_choice == "yes",
                 receipts=receipts, received=received, fund=investment_product(tx))
 
 

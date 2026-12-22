@@ -1,12 +1,13 @@
 # 数据库与账单文件
 
-[database.py](database.py) 的 `SCHEMA` 包含完整建表 SQL，每个字段旁都有中文注释。`initialize(path)` 用它新建账本，也会给早期账本补齐缺少的初分列。[statements.py](statements.py) 从微信 XLSX、支付宝 CSV 的原始字节中识别表头，解析成 [Statement](../models/README.md)。同一份文件先完整解析，再交给服务写库。
+[archives.py](archives.py) 检查 ZIP 成员、格式和大小，只在内存中解压。[alipay_web.py](alipay_web.py) 按账号和日期配对网页明细与汇总，核对收支笔数和金额。[inbox.py](inbox.py) 管理每个账本相邻的收件目录。页面用与当前文件版本绑定的 ID 读取，导入成功且无待核对项时才归档。单独列出的支付宝网页下载文件始终保留原位。可选的[收件命令](../../tools/README.md)只投递加密附件，不写数据库。
+
+[database.py](database.py) 的 `SCHEMA` 包含完整建表 SQL。`initialize(path)` 只在空库中建表，已有账本按 `PRAGMA application_id`（NMNY）和 `PRAGMA user_version`（1）校验。[一次性迁移工具](../../tools/migrate_v1.py) 独立于应用启动和业务请求。[statements.py](statements.py) 从微信 XLSX、支付宝 CSV 的原始字节中识别表头，解析成 [Statement](../models/README.md)。同一份文件先完整解析，再交给服务写库。
 
 ## 连接和事务
 
 - `database(path)` 打开一条 SQLite 连接，让查询结果可以按列名读取，并为该连接开启外键检查。正常退出提交，抛出异常时回滚，最后关闭连接。
 - `repository_session(path, immediate=False)` 为一个用例提供同一连接上的仓储。需要先读后写的群收款关联和批量日常标记传入 `immediate=True`，用 `BEGIN IMMEDIATE` 先取得写锁。
-- `repository_on(conn)` 让已有脚本复用自己持有的连接。调用方负责在整组操作完成后提交或回滚。
 
 ## 字段字典
 
@@ -31,9 +32,8 @@
 | `exported_at` | TEXT NOT NULL | 最近被采纳的账单导出时间，格式为 `YYYY-MM-DD HH:MM:SS`。文件无导出时间时存空串，可新增订单，不能覆盖已有快照。 |
 | `manual_category` | TEXT，可空 | 用户给本笔付款指定的用途，优先于商户规则和自动分类。`NULL` 表示没有逐笔标注。 |
 | `note` | TEXT NOT NULL，默认空串 | 用户给本笔流水写的备注，重导时保留。 |
-| `daily_source` | TEXT，可空 | 旧版近邻预测的来源，仅用于兼容旧账本。 |
-| `initial_daily` | TEXT，可空 | `pending` 表示用户主动退回待确认。旧版的 `yes` / `no` 预测值已由实时金额规则取代。 |
 | `initial_category` | TEXT，可空 | 初分模型推断的用途。`NULL` 表示没有写入推断用途。仅在未指定单笔或商户用途、规则也无法判定时用于补全。 |
+| `manual_daily` | TEXT，可空 | `NULL` 由退款后金额和单笔上限自动判断。`yes` 手动计入日常（包括超上限付款），`no` 手动排除，`pending` 主动退回待确认。重新导入时保留。 |
 
 ### merchant_rules
 
@@ -44,19 +44,6 @@
 | `platform` | TEXT NOT NULL | 规则生效的平台，与 `merchant` 组成主键。 |
 | `merchant` | TEXT NOT NULL | 与 `trades.merchant` 精确匹配的名字。同名交易对方在不同平台可以各自设规则。 |
 | `category` | TEXT NOT NULL | 匹配后的用途。个别订单有单笔标注时优先采用单笔值。 |
-
-### included_exceptions
-
-| 字段 | SQLite 类型 | 含义 |
-| --- | --- | --- |
-| `trade_id` | INTEGER PRIMARY KEY，外键 | 指向 `trades.id`。有这一行表示用户允许该笔消费超过上限仍计入，取消时删除此行。 |
-
-### daily_choices
-
-| 字段 | SQLite 类型 | 含义 |
-| --- | --- | --- |
-| `trade_id` | INTEGER PRIMARY KEY，外键 | 被手工标记支出的 `trades.id`，每笔至多一个手工决定。 |
-| `choice` | TEXT NOT NULL | 只能取 `yes`（计入日常）或 `no`（非日常）。读取时优先于单笔上限。退回待确认时删除此行并在原单标记 `pending`。 |
 
 ### aa_links
 

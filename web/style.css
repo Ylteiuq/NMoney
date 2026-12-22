@@ -70,7 +70,7 @@ main { padding-block: 28px 56px; }
 #cap-form { position: absolute; z-index: 2; right: 0; top: 100%; align-items: flex-end; width: 235px; padding: 14px; border: 1px solid var(--line); background: white; border-radius: 9px; box-shadow: 0 6px 24px #20365018; }
 #cap-form input { width: 100%; }
 #back-overview { display: inline-block; margin-bottom: 10px; }
-#notice, .sync-note { padding: 10px 14px; margin-bottom: 14px; background: var(--soft-blue); border-radius: 7px; font-size: 13px; }
+#notice { padding: 10px 14px; margin-bottom: 14px; background: var(--soft-blue); border-radius: 7px; font-size: 13px; }
 .error { color: #b02c36; }
 .statement, .panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .account-panels { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); align-items: stretch; gap: 16px; }
@@ -221,14 +221,38 @@ td small, .aa-item small { display: block; }
 #merchant-summary > summary { font-weight: 600; }
 #merchant-summary > summary .icon { width: 14px; vertical-align: middle; }
 .empty-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; color: var(--muted); font-size: 13px; }
-.upload { max-width: 720px; }
-.upload p, #import-results { margin-top: 12px; }
+#imports { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+.upload p, .inbox p { margin-top: 10px; }
 .filebox { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 152px; margin: 20px 0 14px; position: relative; border: 1px dashed #9bb7d9; border-radius: 8px; background: #f7faff; color: var(--blue); }
 .filebox input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .filebox:focus-within, .filebox.dragging { outline: 2px solid var(--blue); }
-.filebox span, .selected-files small { font-size: 13px; color: var(--muted); }
-.selected-files { display: grid; gap: 5px; margin-bottom: 12px; }
-.selected-files small { margin-left: 8px; }
+.filebox span, .file-list { font-size: 13px; color: var(--muted); }
+.selected-files > div, .file-list > div, .inbox-path {
+  display: flex; align-items: center; gap: 8px 12px; padding-block: 10px; border-bottom: 1px solid var(--line);
+}
+.selected-files > div { flex-wrap: wrap; font-size: 14px; }
+.selected-files > div > span, .file-list span, .inbox-path code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.selected-files input { width: 120px; }
+.file-status { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.file-status:empty { display: none; }
+.file-status:not(.error) { color: var(--blue); }
+.web-check { padding: 13px 15px; font-size: 13px; border-radius: 8px; background: #f4f8fe; color: var(--ink); }
+.web-total { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; margin-block: 6px; }
+.web-total strong { font-size: 16px; color: var(--blue); }
+.web-check .hint { margin-top: 5px; }
+.web-check summary { color: var(--blue); margin-top: 8px; }
+.web-check > a { display: inline-block; margin-top: 8px; }
+.web-check ul { padding: 0; margin: 8px 0 0; }
+.web-check li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; border-top: 1px solid var(--line); padding-block: 8px; }
+.web-check li span { overflow-wrap: anywhere; }
+.web-check li small { grid-column: 1 / -1; }
+#import-results .web-check { margin-top: 10px; background: #ecf8f4; }
+#import-results .web-total strong { color: #146256; }
+#import-results p { padding: 10px 12px; font-size: 13px; border-radius: 7px; color: #146256; background: #ecf8f4; }
+.inbox-path { padding: 10px 12px; border: 0; border-radius: 7px; margin-top: 12px; background: var(--page); }
+.inbox-path code { font-size: 12px; }
+.inbox .panel-heading { margin-bottom: 6px; }
+.inbox-heading { margin: 20px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
 dialog { width: min(440px, calc(100% - 28px)); max-height: 90vh; overflow: auto; border: 0; border-radius: 12px; padding: 24px; color: var(--ink); }
 dialog::backdrop { background: #1323385c; }
 dialog:not(.sheet) p, dialog:not(.sheet) label { margin: 12px 0; }
@@ -236,12 +260,18 @@ dialog .check { display: flex; align-items: center; gap: 5px; }
 .icon-button { padding: 5px; display: grid; place-items: center; }
 
 @media (max-width: 880px) {
+  #imports { grid-template-columns: minmax(0, 1fr); }
   .account-panels { grid-template-columns: 1.15fr 1fr; }
   .category-layout { grid-template-columns: 1fr; gap: 10px; }
   .ring { width: 118px; }
   .ring strong { font-size: 15px; }
 }
 @media (max-width: 680px) {
+  .selected-files > div > span { flex-basis: 100%; }
+  .web-check li { grid-template-columns: minmax(0, 1fr); }
+  .selected-files input { flex: 1; width: 0; }
+  .selected-files .row-action { margin-left: auto; }
+  .filebox span { font-size: 12px; }
   .trend-panel .panel-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
   .trend-mode { grid-column: 1 / -1; grid-row: 2; margin-left: 0; }
   .trend-total { grid-column: 2; grid-row: 1; }
@@ -297,8 +327,6 @@ dialog .check { display: flex; align-items: center; gap: 5px; }
   .dates { flex-basis: 100%; }
 }
 
-.selected-files > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
-.selected-files > div > span { overflow-wrap: anywhere; }
 .panel.budget { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .budget-summary { flex: 1; padding: 19px 24px 14px; background: linear-gradient(112deg, #f1f7ff, #fbfdff 82%); }
 .budget-summary .panel-heading { margin-bottom: 3px; }
@@ -330,8 +358,7 @@ dialog .check { display: flex; align-items: center; gap: 5px; }
 
 .filebox:hover, .filebox.dragging { background: #edf5ff; border-color: var(--blue); }
 .filebox > .icon { width: 38px; height: 38px; padding: 8px; border-radius: 10px; background: #e3eeff; }
-.selected-files > div { padding-block: 6px; }
-#upload[aria-busy=true]::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -1px; border-radius: 50%; border: 2px solid #ffffff70; border-top-color: #fff; }
+#import-form [aria-busy=true]::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -1px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; }
 /* 抽屉固定在视口，标题和关闭按钮常驻。长列表只在正文内部滚动。 */
 html { scrollbar-gutter: stable; }
 html:has(dialog[open]) { overflow: hidden; }
@@ -404,7 +431,7 @@ html:has(dialog[open]) { overflow: hidden; }
   .sheet[open] { animation: sheet-enter 170ms cubic-bezier(.2,.75,.25,1); }
   .filebox.dragging > .icon { transform: translateY(-3px); }
   @keyframes import-spin { to { transform: rotate(1turn); } }
-  #upload[aria-busy=true]::before { animation: import-spin 800ms linear infinite; }
+  #import-form [aria-busy=true]::before { animation: import-spin 800ms linear infinite; }
   @keyframes ledger-enter { from { opacity: .35; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   dialog:not(.sheet)[open], #cap-control[open] form { animation: ledger-enter 170ms ease-out; }
   nav button::after, .bill .arrow, .filebox > .icon { transition: transform 160ms ease-out; }

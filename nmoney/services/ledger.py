@@ -4,12 +4,14 @@ from calendar import monthrange
 from dataclasses import asdict
 from datetime import datetime
 
+from ..models.statement import AlipayReport
+from .alipay_web import WEB_CATEGORY, reconcile
 from .budget import budget_report, default_income_kind, validate_month
 from .classification import classify
 from .loans import loan_accounts
 
 from .rules import (
-    CHOICES, LEGACY_CATEGORIES, SPENDING, after_refund, evaluate, income_status,
+    CHOICES, after_refund, evaluate, income_status,
     payment_state, receipts_by_expense, summarize,
 )
 
@@ -42,7 +44,7 @@ def build_dashboard(repo, start="", end="", platform="", loans=None):
             if loan["daily_loss"]:
                 row.update(daily=True, daily_choice="yes", daily_cents=loan["daily_loss"],
                            daily_category="借款结清差额", daily_lock="手动结清，仅差额计日常")
-    return dict(cap=cap, rows=rows, choices=CHOICES, over_cap_categories=("未知",) + SPENDING, available_months=repo.available_months(), **summarize(rows))
+    return dict(cap=cap, rows=rows, choices=CHOICES, available_months=repo.available_months(), **summarize(rows))
 
 
 class LedgerService:
@@ -65,9 +67,6 @@ class LedgerService:
                 first, last = budget_month + "-01", f"{budget_month}-{monthrange(year, month)[1]}"
                 month_data = data if (start, end, platform) == (first, last, "") else build_dashboard(repo, first, last, loans=loans)
                 data["budget"] = budget_report(repo, budget_month, month_data, loans)
-            data["supports_transfer_splits"] = True
-            data["settled_income_budget"] = True
-            data["daily_amount_rule"] = True
             return data
 
     def set_allowance(self, month, cents):
@@ -102,6 +101,10 @@ class LedgerService:
                 raise ValueError("请选择有效的收入流水和归属。")
             if kind == "split" and income_status(row) != "settled":
                 raise ValueError("只有已到账的收入可以用于 AA 分摊。")
+            if kind == "repayment" and type(loan_id) is not int:
+                raise ValueError("归还借款时请选择原借出流水。")
+            if kind != "repayment" and loan_id is not None:
+                raise ValueError("只有归还借款时才能关联借出流水。")
             accounts = loan_accounts(repo, repo.cap())
             previous = next((loan for loan in accounts.values()
                              if any(r["id"] == trade_id for r in loan["repayments"])), None)
@@ -110,11 +113,9 @@ class LedgerService:
             if previous and previous["closed"]:
                 raise ValueError("请先重新打开借款，再修改已核对的回款。")
             repo.unlink_loan(trade_id)
-            if loan_id is not None:
-                if type(loan_id) is not int:
-                    raise ValueError("请选择有效的借出流水。")
+            if kind == "repayment":
                 loan = accounts.get(loan_id)
-                if (kind != "repayment" or income_status(row) != "settled" or not loan or loan["closed"]
+                if (income_status(row) != "settled" or not loan or loan["closed"]
                         or not loan["outstanding"] or row["time"] < loan["time"]):
                     raise ValueError("请选择到账前已经借出、尚有待还本金的借款。")
                 repo.link_loan(trade_id, loan_id, min(row["cents"], loan["outstanding"]))
@@ -142,24 +143,43 @@ class LedgerService:
                 repo.annotate(loan_id, "借出", row["note"])
             repo.settle_loan(loan_id, closed)
 
-    def import_statement(self, statement):
-        counts = {"added": 0, "changed": 0, "skipped": 0}
-        with self.session(immediate=True) as repo:
-            for trade in statement.transactions:
-                old = repo.order(trade.platform, trade.order_id)
-                raw = asdict(trade)
-                if old is None:
-                    repo.insert_trade(dict(raw, exported_at=statement.exported_at))
-                    counts["added"] += 1
-                elif statement.exported_at <= old["exported_at"]:
-                    counts["skipped"] += 1
-                else:
-                    # 即使字段不变，也保存较新的导出时间，防止回退到旧快照。
-                    changed = any(old[name] != value for name, value in raw.items())
-                    repo.update_snapshot(dict(raw, exported_at=statement.exported_at))
-                    counts["changed" if changed else "skipped"] += 1
-            if counts["added"] or counts["changed"]:
+    def import_statement(self, statement, *, preview=False):
+        """预览和入账共用同一套判断。实际入账在同一个写事务里完成复核和初分。"""
+        with self.session(immediate=not preview) as repo:
+            if isinstance(statement, AlipayReport):
+                counts = reconcile(repo, statement, preview)
+            else:
+                counts = self._personal_statement(repo, statement, preview)
+            if not preview and (counts["added"] or counts["changed"]):
                 classify(repo, "", "", apply=True)
+        return counts
+
+    @staticmethod
+    def _personal_statement(repo, statement, preview):
+        dates = [t.time[:10] for t in statement.transactions]
+        counts = dict(platform=statement.platform, count=len(dates), start=min(dates, default=""),
+                      end=max(dates, default=""), added=0, changed=0, skipped=0)
+        seen = set()
+        for trade in statement.transactions:
+            key = trade.platform, trade.order_id
+            if key in seen:
+                counts["skipped"] += 1
+                continue
+            seen.add(key)
+            old = repo.order(*key)
+            if old is not None and old["source_category"] != WEB_CATEGORY and statement.exported_at <= old["exported_at"]:
+                counts["skipped"] += 1
+                continue
+            raw = asdict(trade)
+            if old is None:
+                counts["added"] += 1
+            else:
+                changed = any(old[name] != value for name, value in raw.items())
+                counts["changed" if changed else "skipped"] += 1
+            if not preview:
+                # 字段没变也要推进导出时间，防止之后导入更早的快照。
+                save = repo.insert_trade if old is None else repo.update_snapshot
+                save(dict(raw, exported_at=statement.exported_at))
         return counts
 
     def set_cap(self, cents):
@@ -168,9 +188,8 @@ class LedgerService:
         with self.session() as repo:
             repo.set_cap(cents)
 
-    def mark_daily(self, ids, choice, pending_only=False, sync_staged=False):
-        if (choice not in ("yes", "no", None) or type(pending_only) is not bool
-                or type(sync_staged) is not bool or (sync_staged and not pending_only)):
+    def mark_daily(self, ids, choice, pending_only=False):
+        if choice not in ("yes", "no", None) or type(pending_only) is not bool:
             raise ValueError("请选择计入日常、非日常或待确认。")
         if not isinstance(ids, list) or not ids or any(type(i) is not int for i in ids):
             raise ValueError("请选择支出流水。")
@@ -181,31 +200,20 @@ class LedgerService:
                 tx = rows.get(trade_id)
                 if tx is None or not tx["outflow"]:
                     raise ValueError("只能标记实际支出的流水。")
-                if tx["daily_lock"] and not sync_staged:
-                    if pending_only or choice == tx["daily_choice"]:
+                if pending_only and tx["daily_choice"]:
+                    continue
+                if tx["daily_lock"]:
+                    if choice == tx["daily_choice"]:
                         continue
                     raise ValueError(tx["daily_lock"] + "，当前规则不允许更改日常归属。")
-                if pending_only and not sync_staged and tx["daily_choice"]:
-                    continue
-                if sync_staged and tx["initial_daily"] == "pending" and choice is not None:
-                    continue
-                if choice is None:
-                    if pending_only and repo.has_daily_choice(trade_id):
-                        continue
-                    changed += repo.reset_daily_choice(trade_id)
-                elif pending_only:
-                    changed += repo.insert_daily_choice(trade_id, choice)
-                else:
-                    changed += repo.upsert_daily_choice(trade_id, choice)
+                changed += repo.set_daily_choice(trade_id, choice or "pending")
         return changed
 
-    def annotate(self, trade_id, category, note="", rule="keep", include_over_cap=None):
+    def annotate(self, trade_id, category, note="", rule="keep"):
         with self.session(immediate=True) as repo:
             row = repo.trade(trade_id)
             if row is None or payment_state(row) != "支出":
                 raise ValueError("只有付款记录可以补用途。")
-            if isinstance(category, str):
-                category = LEGACY_CATEGORIES.get(category, category)
             if category not in CHOICES:
                 raise ValueError("请选择列表中的用途。")
             if row["manual_category"] == "借出" and category != "借出":
@@ -213,16 +221,6 @@ class LedgerService:
                 if loan and (loan["closed"] or loan["repayments"]):
                     raise ValueError("请先重新打开借款并解除还款关联，再修改用途。")
             repo.annotate(trade_id, category, note.strip())
-            if include_over_cap is not None:
-                if include_over_cap and category not in ("未知",) + SPENDING:
-                    raise ValueError("请先选择一项消费用途，再手动计入。")
-                if include_over_cap:
-                    repo.include_over_cap(trade_id)
-                    repo.upsert_daily_choice(trade_id, "yes")
-                else:
-                    removed = repo.remove_exception(trade_id)
-                    if removed or (after_refund(row) > repo.cap() and repo.has_daily_choice(trade_id)):
-                        repo.upsert_daily_choice(trade_id, "no")
             if rule == "remove":
                 repo.remove_merchant_rule(row["platform"], row["merchant"])
             elif rule == "set" and row["merchant"] not in {"", "/"}:

@@ -12,7 +12,9 @@ def build_router(controller, web_root):
         ("GET", "/api/ping"): controller.ping,
         ("GET", "/api/ledger"): controller.ledger,
         ("GET", "/api/aa-options"): controller.receipt_options,
+        ("GET", "/api/inbox"): controller.pending_files,
         ("POST", "/api/import"): controller.import_statement,
+        ("POST", "/api/import/preview"): partial(controller.import_statement, preview=True),
         ("POST", "/api/annotate"): controller.annotate,
         ("POST", "/api/aa"): controller.link_receipt,
         ("POST", "/api/cap"): controller.set_cap,
@@ -29,6 +31,7 @@ def build_router(controller, web_root):
         ("GET", "/"): partial(static_file, file=web_root / "index.html", mime="text/html"),
         ("GET", "/style.css"): partial(static_file, file=web_root / "style.css", mime="text/css"),
         ("GET", "/app.js"): partial(static_file, file=web_root / "app.js", mime="text/javascript"),
+        ("GET", "/imports.js"): partial(static_file, file=web_root / "imports.js", mime="text/javascript"),
         ("GET", "/favicon.svg"): partial(static_file, file=web_root / "favicon.svg", mime="image/svg+xml"),
     })
 
